@@ -278,8 +278,17 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
     let info = llm::server_info(&state.bench.http, &endpoint.base_url, endpoint.api_key.as_deref()).await;
     if benchmark && info["models"].is_null() {
         return bad_request(format!(
-            "could not reach {} (GET /models failed); nothing was queued",
+            "{} did not answer GET /models: it is unreachable or rejected the API key. Nothing was queued.",
             endpoint.base_url
+        ));
+    }
+    // A llama.cpp server says whether its vision projector is loaded. Sending
+    // images to one without it fails on the first screenshot, so stop here.
+    if endpoint.vision && info["props"]["modalities"]["vision"] == json!(false) {
+        return bad_request(format!(
+            "'{}' is set to receive screenshots as images, but its server reports that vision is off. \
+             Start the server with its vision projector, or add this model again without images.",
+            endpoint.name
         ));
     }
     let system_prompt = body

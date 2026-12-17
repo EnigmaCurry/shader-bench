@@ -1,71 +1,104 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
   import { onMount } from "svelte";
-  import { Button } from "$lib/components/ui/button/index.js";
-  import * as Card from "$lib/components/ui/card/index.js";
+  import EndpointPicker from "$lib/bench/EndpointPicker.svelte";
+  import SessionView from "$lib/bench/SessionView.svelte";
+  import { api, STATUS_LABEL } from "$lib/bench/api";
 
-  // The signed-in shell: this is where your app goes. It exists so that
-  // /login can send an authenticated user somewhere, and so logout stays
-  // reachable once /login stops rendering it.
-  let checking = $state(true);
-  let username = $state("");
-  let csrfToken = $state("");
-  let errorMsg = $state("");
+  // The workbench: develop a shader with a model, turn by turn, watching it
+  // live. A prompt that works here can be saved for benchmark runs.
+  let sessions = $state<any[]>([]);
+  let selected = $state<number | null>(null);
+  let endpointId = $state<number | null>(null);
+  let error = $state("");
 
-  async function loadSession() {
+  async function load() {
+    sessions = await api("/sessions?kind=interactive");
+  }
+
+  function select(id: number | null) {
+    selected = id;
+    history.replaceState(null, "", id == null ? "/" : `/?id=${id}`);
+  }
+
+  onMount(async () => {
     try {
-      const res = await fetch("/api/whoami", { credentials: "include" });
-      const json = await res.json().catch(() => null);
-      const session = json?.data?.session;
-
-      if (!session?.is_logged_in) {
-        goto("/login", { replaceState: true });
-        return;
-      }
-
-      username = typeof session.username === "string" ? session.username : "";
-      csrfToken = typeof session.csrf_token === "string" ? session.csrf_token : "";
+      await load();
+      const wanted = Number(new URLSearchParams(location.search).get("id"));
+      selected = sessions.some((s) => s.id === wanted) ? wanted : (sessions[0]?.id ?? null);
     } catch (e) {
-      errorMsg = `Could not load your session. ${String(e)}`;
-    } finally {
-      checking = false;
+      error = String((e as Error).message);
     }
-  }
+  });
 
-  async function logout() {
+  async function create() {
+    error = "";
+    if (endpointId == null) {
+      error = "Add a model first.";
+      return;
+    }
     try {
-      await fetch("/api/logout", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: "{}",
-      });
-    } catch {
-      // Clearing the session server-side is best effort; either way, leave.
+      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId });
+      await load();
+      select(ids[0]);
+    } catch (e) {
+      error = String((e as Error).message);
     }
-    goto("/login", { replaceState: true });
   }
 
-  onMount(loadSession);
+  async function remove(id: number) {
+    try {
+      await api(`/sessions/${id}`, undefined, "DELETE");
+      await load();
+      if (selected === id) select(sessions[0]?.id ?? null);
+    } catch (e) {
+      error = String((e as Error).message);
+    }
+  }
 </script>
 
-<div class="flex h-screen w-full items-center justify-center px-4">
-  {#if checking}
-    <p class="text-sm text-muted-foreground">Checking your session…</p>
-  {:else}
-    <Card.Root class="mx-auto w-full max-w-sm">
-      <Card.Header>
-        <Card.Title class="text-2xl">Signed in</Card.Title>
-        <Card.Description>
-          Signed in as <span class="font-mono">{username || "(unknown)"}</span>
-        </Card.Description>
-      </Card.Header>
-      <Card.Content>
-        {#if errorMsg}
-          <p class="mb-3 text-sm text-red-600">{errorMsg}</p>
-        {/if}
-        <Button class="w-full" variant="secondary" onclick={logout}>Logout</Button>
-      </Card.Content>
-    </Card.Root>
-  {/if}
+<div class="flex h-full min-h-0">
+  <aside class="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-3">
+    <EndpointPicker bind:value={endpointId} />
+    <button class="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground" onclick={create}>
+      New session
+    </button>
+    {#if error}<p class="text-xs text-red-300">{error}</p>{/if}
+
+    <ul class="space-y-1 text-sm">
+      {#each sessions as s (s.id)}
+        <li class="group flex items-center gap-1">
+          <button
+            class="min-w-0 flex-1 rounded px-2 py-1.5 text-left {selected === s.id ? 'bg-secondary' : 'hover:bg-muted/50'}"
+            aria-current={selected === s.id}
+            onclick={() => select(s.id)}
+          >
+            <span class="block truncate">{s.title || `Session ${s.id}`}</span>
+            <span class="block truncate text-xs text-muted-foreground">
+              {s.endpoint_name} · {s.status === "idle" ? `${s.shaders} versions` : (STATUS_LABEL[s.status] ?? s.status)}
+            </span>
+          </button>
+          <button
+            class="rounded px-1.5 py-1 text-xs text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-red-300 focus:opacity-100"
+            aria-label="Delete session {s.id}"
+            onclick={() => remove(s.id)}
+          >
+            ✕
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </aside>
+
+  <div class="min-h-0 min-w-0 flex-1 p-4">
+    {#if selected != null}
+      <SessionView id={selected} onchange={load} />
+    {:else}
+      <div class="grid h-full place-items-center text-center text-sm text-muted-foreground">
+        <p class="max-w-md">
+          Pick a model and start a session to develop a shader with it. When you have a prompt that works in one
+          message, save it under Benchmark runs and run it unattended against each model.
+        </p>
+      </div>
+    {/if}
+  </div>
 </div>

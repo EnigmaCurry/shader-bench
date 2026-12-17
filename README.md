@@ -4,48 +4,68 @@
 <!-- )](https://crates.io/crates/shader-bench) -->
 [![Coverage](https://img.shields.io/badge/Coverage-Report-purple)](https://enigmacurry.github.io/shader-bench/coverage/master/)
 
+Benchmarks language models at writing GLSL shaders.
+
+You develop a shader together with a model in the browser, watching it
+render live, until you have a prompt that gets a good result in one
+message. Then the harness gives that one prompt to a model and lets it
+work alone: it writes the shader, takes screenshots of it in a headless
+renderer, revises, and says when it is done. Everything along the way is
+recorded in SQLite, so the same prompt can be run against another model,
+quant or setting and the results compared.
+
 This is ALPHA software in-development.
 
-## Features
+## How it works
 
- * Single binary deployment.
- * Embedded SQLite database.
- * RESTFul JSON API built with
-   [axum](https://github.com/tokio-rs/axum).
- * Built-in TLS with the following modes:
-   * ACME supporting TLS-ALPN-01 and DNS-01 challenge types. (e.g.,
-     when you need a production certificate from Let's Encrypt.)
-   * Automatic TLS with self-signed certificate (e.g., when using
-     certificate pinning).
-   * TLS with a provided certificate and key file (e.g., `.pem` files
-     that you rotate manually).
-   * None (plain HTTP) (e.g., when deployed behind a reverse proxy
-     that terminates TLS on its behalf).
- * OpenAPI specification built with
-   [aide](https://github.com/tamasfe/aide/).
-   * Interactive API docs with your choice of
-     [Scalar](https://github.com/ScalaR/ScalaR),
-     [Redoc](https://github.com/Redocly/redoc), or [Swagger
-     UI](https://github.com/swagger-api/swagger-ui?tab=readme-ov-file).
- * Multiple user authentication backends:
-   * Username / Password.
-   * Forward Auth via trusted header (Traefik Proxy or compatible proxy layer).
-   * OAuth (OIDC).
- * Admin web interface.
- * [Just](https://github.com/casey/just) enabled project build
-   targets.
- * "12 factor" style configuration with [Conf](https://github.com/cbeck88/conf-rs)
-   * CLI argument parser.
-   * Enviornment variable parser.
-   * Config file parser.
-   * Factory defaults.
-   * Shell (tab) completion support for Bash / Fish / Zsh.
- * GitHub actions for tests and releases:
-   * Test coverage report published to GitHub pages.
-   * Builds executables for multiple platforms.
-   * Builds Docker images for X86_64 and AArch64.
-   * Publishing crates to crates.io (disabled by default, uncomment in
-   [release.yml](template/.github/workflows/release.yml)).
+ * **Shaders** are single GLSL ES 3.00 fragment shaders that define
+   `void mainImage(out vec4 fragColor, in vec2 fragCoord)` and read
+   `iResolution`, `iTime` and friends. No textures, no extra passes.
+ * **Models** are any OpenAI-compatible chat endpoint with tool calling
+   (llama.cpp, a gateway, a hosted API). Add them in the UI with a label
+   that says what is being compared, for example the quant.
+ * **Workbench** (`/`): an interactive session. Chat with the model, edit
+   the code by hand, and see the shader run in a WebGL2 canvas. Any
+   message can be saved as a benchmark prompt.
+ * **Benchmark runs** (`/runs`): queue N runs of a saved prompt against a
+   model. The model has three tools: `set_shader` (returns the compile
+   log), `screenshot` (renders at a chosen `iTime`) and `done`. Runs go
+   one at a time so they do not share the GPU.
+ * **Screenshots** are rendered without a window through EGL, by running
+   `shader-bench render` as a child process with a timeout. A model with
+   vision receives the image; every model receives frame statistics
+   (average colour, how much is black, contrast) as text.
+ * **Recorded per run**: what the server said it was running (quant and
+   context size on llama.cpp), each request's token counts, generation
+   speed and time to first token, every tool call, every shader version
+   with its compile log, every screenshot, how the run ended, and your
+   rating and notes.
+
+## Run it
+
+```
+nix-shell               # or install the tools listed in shell.nix
+just _env_init          # creates .env from .env-dist; set the values below
+just run serve
+```
+
+Settings worth changing in `.env`:
+
+ * `SHADER_BENCH_RENDER_DEVICE`: the GPU that renders screenshots. Point
+   it at a card other than the one running the model.
+ * `SHADER_BENCH_NET_LISTEN_IP=127.0.0.1`: there is no login in front of
+   the harness, so keep it on localhost.
+ * `SHADER_BENCH_SESSION_SECURE=false` when serving plain HTTP.
+
+Render one frame by hand:
+
+```
+just run render shader.glsl --out frame.png --time 2.5
+```
+
+The database is `data.db` under `ROOT_DIR` (`~/.local/share/shader-bench`
+by default); `just sql` opens it. The tables are described in
+`shader-bench/migrations/0003_bench.sql`.
 
 ## Install from source code
 
