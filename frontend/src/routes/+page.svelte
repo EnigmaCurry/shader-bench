@@ -2,13 +2,14 @@
   import { onMount } from "svelte";
   import EndpointPicker from "$lib/bench/EndpointPicker.svelte";
   import SessionView from "$lib/bench/SessionView.svelte";
-  import { api, STATUS_LABEL } from "$lib/bench/api";
+  import { api, quantOf, STATUS_LABEL } from "$lib/bench/api";
 
   // The workbench: develop a shader with a model, turn by turn, watching it
   // live. A prompt that works here can be saved for benchmark runs.
   let sessions = $state<any[]>([]);
   let selected = $state<number | null>(null);
   let endpointId = $state<number | null>(null);
+  let model = $state<string | null>(null);
   let error = $state("");
 
   async function load() {
@@ -33,11 +34,11 @@
   async function create() {
     error = "";
     if (endpointId == null) {
-      error = "Add a model first.";
+      error = "Add a model server first.";
       return;
     }
     try {
-      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId });
+      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId, model: model ?? undefined });
       await load();
       select(ids[0]);
     } catch (e) {
@@ -58,7 +59,7 @@
 
 <div class="flex h-full min-h-0">
   <aside class="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-3">
-    <EndpointPicker bind:value={endpointId} />
+    <EndpointPicker bind:value={endpointId} bind:model />
     <button class="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground" onclick={create}>
       New session
     </button>
@@ -74,7 +75,7 @@
           >
             <span class="block truncate">{s.title || `Session ${s.id}`}</span>
             <span class="block truncate text-xs text-muted-foreground">
-              {s.endpoint_name} · {s.status === "idle" ? `${s.shaders} versions` : (STATUS_LABEL[s.status] ?? s.status)}
+              {s.model}{quantOf(s) ? ` ${quantOf(s).split(" ")[0]}` : ""} · {s.status === "idle" ? `${s.shaders} versions` : (STATUS_LABEL[s.status] ?? s.status)}
             </span>
           </button>
           <button
@@ -95,7 +96,7 @@
     {:else}
       <div class="grid h-full place-items-center text-center text-sm text-muted-foreground">
         <p class="max-w-md">
-          Pick a model and start a session to develop a shader with it. When you have a prompt that works in one
+          Pick a model server and start a session to develop a shader with it. When you have a prompt that works in one
           message, save it under Benchmark runs and run it unattended against each model.
         </p>
       </div>

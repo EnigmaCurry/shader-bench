@@ -112,6 +112,8 @@ struct EndpointBody {
     base_url: String,
     /// Absent or empty keeps the stored key when updating.
     api_key: Option<String>,
+    /// Empty means "whatever the server is running", detected per session.
+    #[serde(default)]
     model: String,
     #[serde(default = "yes")]
     vision: bool,
@@ -129,8 +131,6 @@ impl EndpointBody {
             Some("name is required")
         } else if !(self.base_url.starts_with("http://") || self.base_url.starts_with("https://")) {
             Some("base_url must start with http:// or https://")
-        } else if self.model.trim().is_empty() {
-            Some("model is required")
         } else {
             None
         }
@@ -237,6 +237,8 @@ struct CreateSession {
     /// `interactive` or `benchmark`.
     kind: String,
     endpoint_id: i64,
+    /// Which of the server's models to use. Absent detects it.
+    model: Option<String>,
     #[serde(default)]
     title: String,
     /// Benchmark: the saved prompt to run. Its text becomes the only user
@@ -288,15 +290,10 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
             endpoint.base_url
         ));
     }
-    // A llama.cpp server says whether its vision projector is loaded. Sending
-    // images to one without it fails on the first screenshot, so stop here.
-    if endpoint.vision && info["props"]["modalities"]["vision"] == json!(false) {
-        return bad_request(format!(
-            "'{}' is set to receive screenshots as images, but its server reports that vision is off. \
-             Start the server with its vision projector, or add this model again without images.",
-            endpoint.name
-        ));
-    }
+    let (model, vision) = match detect(&endpoint, body.model.as_deref(), &info) {
+        Ok(found) => found,
+        Err(msg) => return bad_request(msg),
+    };
     let system_prompt = body
         .system_prompt
         .filter(|s| !s.trim().is_empty())
@@ -310,6 +307,8 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
                 kind: &body.kind,
                 title: &body.title,
                 endpoint: &endpoint,
+                model: &model,
+                vision,
                 server_info: Some(info.to_string()),
                 system_prompt: &system_prompt,
                 prompt_id: prompt.as_ref().map(|p| p.id),
@@ -353,6 +352,40 @@ async fn get_session(State(state): State<AppState>, Path(id): Path<i64>) -> ApiR
         "shaders": store::list_shaders(&state.db, id).await?,
         "screenshots": store::list_screenshots(&state.db, id).await?,
     })))
+}
+
+/// Works out which model a session will talk to and whether it can be sent
+/// images, from what the server reports about itself.
+///
+/// Model: the one asked for, else the endpoint's stored id, else whatever
+/// the server lists. A server that lists exactly one model (llama.cpp) is
+/// taken at its word whatever was asked for, since that is what will answer.
+/// Vision: llama.cpp says whether its projector is loaded; other servers do
+/// not say, and the endpoint's own setting stands.
+fn detect(endpoint: &store::Endpoint, wanted: Option<&str>, info: &Value) -> Result<(String, bool), String> {
+    let listed: Vec<&str> = info["models"]["data"]
+        .as_array()
+        .map(|models| models.iter().filter_map(|m| m["id"].as_str()).collect())
+        .unwrap_or_default();
+    let wanted = wanted
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .or(Some(endpoint.model.trim()).filter(|m| !m.is_empty()));
+
+    let model = match (wanted, listed.as_slice()) {
+        (_, [only]) => only.to_string(),
+        (Some(m), []) => m.to_string(),
+        (Some(m), _) if listed.contains(&m) => m.to_string(),
+        (Some(m), _) => {
+            return Err(format!("the server does not offer a model named '{m}'. It offers: {}", listed.join(", ")));
+        }
+        (None, []) => return Err("the server lists no models; set a model id on this server".to_string()),
+        (None, _) => {
+            return Err(format!("the server offers several models; choose one: {}", listed.join(", ")));
+        }
+    };
+    let vision = info["props"]["modalities"]["vision"].as_bool().unwrap_or(endpoint.vision);
+    Ok((model, vision))
 }
 
 #[derive(Deserialize)]
@@ -491,4 +524,50 @@ async fn get_screenshot(State(state): State<AppState>, Path(id): Path<String>) -
 
 fn id_from(segment: &str) -> Option<i64> {
     segment.strip_suffix(".png").unwrap_or(segment).parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoint(model: &str, vision: bool) -> store::Endpoint {
+        store::Endpoint {
+            id: 1,
+            name: "server".into(),
+            base_url: "http://h/v1".into(),
+            api_key: None,
+            model: model.into(),
+            vision,
+            notes: String::new(),
+            archived: false,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_server_with_one_model_decides_the_model_and_its_vision() {
+        let info = json!({
+            "models": { "data": [{ "id": "qwen4-35b-a3b" }] },
+            "props": { "modalities": { "vision": false } },
+        });
+        assert_eq!(detect(&endpoint("", true), None, &info), Ok(("qwen4-35b-a3b".to_string(), false)));
+        // Even a stale stored id gives way to what is actually loaded.
+        assert_eq!(detect(&endpoint("old-name", true), None, &info).unwrap().0, "qwen4-35b-a3b");
+    }
+
+    #[test]
+    fn a_server_with_several_models_needs_a_choice_it_offers() {
+        let info = json!({ "models": { "data": [{ "id": "a" }, { "id": "b" }] }, "props": null });
+        assert!(detect(&endpoint("", true), None, &info).unwrap_err().contains("choose one"));
+        assert!(detect(&endpoint("", true), Some("c"), &info).unwrap_err().contains("does not offer"));
+        assert_eq!(detect(&endpoint("", true), Some("b"), &info), Ok(("b".to_string(), true)));
+        assert_eq!(detect(&endpoint("a", false), None, &info), Ok(("a".to_string(), false)));
+    }
+
+    #[test]
+    fn a_server_that_does_not_report_vision_keeps_the_stored_setting() {
+        let info = json!({ "models": { "data": [{ "id": "a" }] }, "props": null });
+        assert!(detect(&endpoint("a", true), None, &info).unwrap().1);
+        assert!(!detect(&endpoint("a", false), None, &info).unwrap().1);
+    }
 }

@@ -349,9 +349,9 @@
         <span class="rounded px-2 py-0.5 text-xs font-medium {statusClass(session.status)}">
           {STATUS_LABEL[session.status] ?? session.status}
         </span>
-        <span class="font-medium">{session.endpoint_name}</span>
+        <span class="font-medium">{session.model}</span>
         <span class="text-muted-foreground">
-          {session.model}{quantOf(session) ? ` · ${quantOf(session)}` : ""}
+          {quantOf(session) || session.endpoint_name}
           {contextOf(session) ? ` · ${count(contextOf(session))} ctx` : ""}
           {session.vision ? "" : " · text only"}
         </span>

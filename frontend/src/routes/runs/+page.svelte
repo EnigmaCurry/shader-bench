@@ -10,6 +10,7 @@
   let notice = $state("");
 
   let endpointId = $state<number | null>(null);
+  let model = $state<string | null>(null);
   let promptChoice = $state<number | "new">("new");
   let promptName = $state("");
   let promptBody = $state("");
@@ -50,7 +51,7 @@
 
   async function start() {
     error = notice = "";
-    if (endpointId == null) return void (error = "Add a model first.");
+    if (endpointId == null) return void (error = "Add a model server first.");
     if (!promptName.trim() || !promptBody.trim()) return void (error = "The prompt needs a name and some text.");
     starting = true;
     try {
@@ -62,6 +63,7 @@
       const { ids } = await api("/sessions", {
         kind: "benchmark",
         endpoint_id: endpointId,
+        model: model ?? undefined,
         prompt_id: prompt.id,
         count: runCount,
         params: { ...defaults.params, max_steps: maxSteps, timeout_secs: timeoutMin * 60 },
@@ -98,8 +100,8 @@
     for (const r of runs) {
       if (r.status === "running" || r.status === "queued") continue;
       const quant = quantOf(r);
-      const key = `${r.prompt_id}|${r.endpoint_name}|${quant}`;
-      if (!map.has(key)) map.set(key, { key, prompt: r.prompt_name, promptId: r.prompt_id, endpoint: r.endpoint_name, quant, runs: [] });
+      const key = `${r.prompt_id}|${r.base_url}|${r.model}|${quant}|${r.vision}`;
+      if (!map.has(key)) map.set(key, { key, prompt: r.prompt_name, promptId: r.prompt_id, model: r.model, vision: r.vision, quant, runs: [] });
       map.get(key).runs.push(r);
     }
     return [...map.values()].map((g) => {
@@ -127,7 +129,7 @@
     <p class="text-xs text-muted-foreground">
       The model gets this one prompt and works alone, taking screenshots of its shader, until it calls done.
     </p>
-    <EndpointPicker bind:value={endpointId} />
+    <EndpointPicker bind:value={endpointId} bind:model />
 
     <div class="flex flex-wrap items-center gap-2 text-sm">
       <label for="prompt" class="text-muted-foreground">Prompt</label>
@@ -185,7 +187,7 @@
   {#if groups.length}
     <section class="space-y-2">
       <h2 class="text-sm font-semibold">Comparison</h2>
-      <p class="text-xs text-muted-foreground">Averages over finished runs of the same prompt version on the same model and quant.</p>
+      <p class="text-xs text-muted-foreground">Averages over finished runs of the same prompt version on the same model and quant, as the server reported them.</p>
       <div class="overflow-x-auto rounded-lg border border-border">
         <table class="w-full text-right text-sm tabular-nums">
           <thead class="bg-card text-xs text-muted-foreground">
@@ -207,8 +209,8 @@
             {#each groups as g (g.key)}
               <tr class="border-t border-border">
                 <td class="px-3 py-2 text-left">{g.prompt} <span class="text-muted-foreground">v{g.promptId}</span></td>
-                <td class="px-3 py-2 text-left">{g.endpoint}</td>
-                <td class="px-3 py-2 text-left">{g.quant || "unknown"}</td>
+                <td class="px-3 py-2 text-left">{g.model}{g.vision ? "" : " (text only)"}</td>
+                <td class="px-3 py-2 text-left">{g.quant || "not reported"}</td>
                 <td class="px-3 py-2">{g.n}</td>
                 <td class="px-3 py-2">{g.done} of {g.n}</td>
                 <td class="px-3 py-2">{duration(g.time)}</td>
@@ -270,8 +272,8 @@
                   <div class="text-xs text-muted-foreground">{r.prompt_name} v{r.prompt_id} · {r.created_at}</div>
                 </td>
                 <td class="px-3 py-2 text-left">
-                  {r.endpoint_name}
-                  <div class="text-xs text-muted-foreground">{quantOf(r)}{r.vision ? "" : " · text only"}</div>
+                  {r.model}
+                  <div class="text-xs text-muted-foreground">{quantOf(r) || r.endpoint_name}{r.vision ? "" : " · text only"}</div>
                 </td>
                 <td class="px-3 py-2 text-left">
                   <span class="rounded px-2 py-0.5 text-xs font-medium whitespace-nowrap {statusClass(r.status)}" title={r.error ?? ""}>

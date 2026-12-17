@@ -60,6 +60,20 @@ pub struct BenchInner {
     model_lock: tokio::sync::Mutex<()>,
 }
 
+/// How to run this same program again, for the renderer.
+///
+/// On Linux that is /proc/self/exe rather than the path it was started
+/// from: a rebuild replaces the file at that path while the server keeps
+/// running, and the old path then names nothing (or a newer build with
+/// different arguments). The proc link always runs the binary in memory.
+fn own_executable() -> std::io::Result<PathBuf> {
+    let proc_link = PathBuf::from("/proc/self/exe");
+    if proc_link.exists() {
+        return Ok(proc_link);
+    }
+    std::env::current_exe()
+}
+
 /// Shared handle to the harness, kept in `AppState`.
 #[derive(Clone)]
 pub struct Bench(Arc<BenchInner>);
@@ -101,7 +115,7 @@ impl Bench {
             db,
             http,
             events,
-            render: RenderSettings { exe: std::env::current_exe()?, device, egl_library, timeout: render_timeout },
+            render: RenderSettings { exe: own_executable()?, device, egl_library, timeout: render_timeout },
             running: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             model_lock: tokio::sync::Mutex::new(()),

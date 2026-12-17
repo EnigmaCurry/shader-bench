@@ -2,14 +2,23 @@
   import { onMount } from "svelte";
   import { api } from "./api";
 
-  // Chooses a model endpoint, and adds or removes them.
-  let { value = $bindable(null) }: { value?: number | null } = $props();
+  // Chooses a model server. What it is running (model, quant, context,
+  // vision) is read from the server, not typed in.
+  let {
+    value = $bindable(null),
+    model = $bindable(null),
+  }: { value?: number | null; model?: string | null } = $props();
 
   let endpoints = $state<any[]>([]);
   let adding = $state(false);
   let error = $state("");
-  let probe = $state("");
-  let form = $state({ name: "", base_url: "", api_key: "", model: "", vision: true });
+  let form = $state({ name: "", base_url: "", api_key: "", vision: true });
+
+  // What the selected server reported.
+  let detected = $state<{ state: "checking" | "ok" | "down"; models: any[]; vision?: boolean } | null>(null);
+
+  const current = $derived(endpoints.find((e) => e.id === value));
+  const chosen = $derived(detected?.models.find((m) => m.id === model) ?? detected?.models[0]);
 
   async function load() {
     endpoints = await api("/endpoints");
@@ -18,11 +27,40 @@
   }
   onMount(() => load().catch((e) => (error = String(e.message))));
 
+  async function detect(id: number) {
+    detected = { state: "checking", models: [] };
+    try {
+      const info = await api(`/endpoints/${id}/probe`);
+      if (id !== value) return; // the selection moved on while waiting
+      const models: any[] = info?.models?.data ?? [];
+      if (!info?.models) {
+        detected = { state: "down", models: [] };
+        model = null;
+        return;
+      }
+      detected = { state: "ok", models, vision: info?.props?.modalities?.vision };
+      const stored = endpoints.find((e) => e.id === id)?.model;
+      // One model: that is the one. Several: keep a valid choice, else the
+      // server entry's default, else the first.
+      if (!models.some((m) => m.id === model)) {
+        model = models.find((m) => m.id === stored)?.id ?? models[0]?.id ?? null;
+      }
+    } catch {
+      detected = { state: "down", models: [] };
+    }
+  }
+
+  // Ask the server again whenever a different one is selected.
+  $effect(() => {
+    if (value != null) detect(value);
+    else detected = null;
+  });
+
   async function add() {
     error = "";
     try {
       const created = await api("/endpoints", form);
-      form = { name: "", base_url: "", api_key: "", model: "", vision: true };
+      form = { name: "", base_url: "", api_key: "", vision: true };
       adding = false;
       await load();
       value = created.id;
@@ -34,67 +72,76 @@
   async function remove() {
     if (value == null) return;
     await api(`/endpoints/${value}`, undefined, "DELETE");
-    probe = "";
     await load();
   }
 
-  // Asks the server what it is running, to confirm the endpoint works.
-  async function check() {
-    if (value == null) return;
-    probe = "Checking…";
-    try {
-      const info = await api(`/endpoints/${value}/probe`);
-      const models: any[] = info?.models?.data ?? [];
-      if (!info?.models) {
-        probe = "No answer to GET /models: the server is unreachable or rejected the API key.";
-        return;
-      }
-      const meta = models[0]?.meta;
-      const vision = info?.props?.modalities?.vision;
-      probe =
-        `Reachable. Models: ${models.map((m) => m.id).join(", ") || "none listed"}` +
-        (meta?.ftype ? ` · ${meta.ftype}` : "") +
-        (meta?.n_ctx ? ` · ${Number(meta.n_ctx).toLocaleString("en-US")} ctx` : "") +
-        (vision === undefined ? "" : vision ? " · vision on" : " · vision off");
-    } catch (e) {
-      probe = String((e as Error).message);
-    }
+  function describe(m: any): string {
+    const parts = [m?.id];
+    if (m?.meta?.ftype) parts.push(m.meta.ftype);
+    if (m?.meta?.n_ctx) parts.push(`${Number(m.meta.n_ctx).toLocaleString("en-US")} ctx`);
+    return parts.filter(Boolean).join(" · ");
   }
 </script>
 
 <div class="space-y-2 text-sm">
   <div class="flex flex-wrap items-center gap-2">
-    <label for="endpoint" class="text-muted-foreground">Model</label>
-    <select id="endpoint" bind:value class="min-w-48 rounded border border-input bg-background px-2 py-1">
+    <label for="endpoint" class="text-muted-foreground">Server</label>
+    <select id="endpoint" bind:value class="min-w-40 rounded border border-input bg-background px-2 py-1">
       {#each endpoints as e}
-        <option value={e.id}>{e.name}{e.vision ? "" : " (text only)"}</option>
+        <option value={e.id}>{e.name}</option>
       {/each}
     </select>
-    <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={check} disabled={value == null}>Check</button>
+    {#if value != null}
+      <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={() => detect(value!)}>Refresh</button>
+    {/if}
     <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={() => (adding = !adding)}>
-      {adding ? "Cancel" : "Add model"}
+      {adding ? "Cancel" : "Add server"}
     </button>
     {#if value != null}
       <button class="rounded px-2 py-1 text-xs text-muted-foreground hover:text-red-300" onclick={remove}>Remove</button>
     {/if}
   </div>
-  {#if probe}<p class="text-xs text-muted-foreground">{probe}</p>{/if}
+
+  {#if detected?.state === "checking"}
+    <p class="text-xs text-muted-foreground">Asking the server what it is running…</p>
+  {:else if detected?.state === "down"}
+    <p class="text-xs text-red-300">
+      No answer from {current?.base_url}: it is unreachable or rejected the API key.
+    </p>
+  {:else if detected?.state === "ok"}
+    {#if detected.models.length > 1}
+      <div class="flex flex-wrap items-center gap-2">
+        <label for="model" class="text-muted-foreground">Model</label>
+        <select id="model" bind:value={model} class="min-w-40 rounded border border-input bg-background px-2 py-1">
+          {#each detected.models as m}
+            <option value={m.id}>{m.id}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
+    <p class="text-xs text-muted-foreground">
+      <span class="text-foreground">Running: {chosen ? describe(chosen) : "no models listed"}</span>
+      {#if detected.vision === true}
+        · sees screenshots
+      {:else if detected.vision === false}
+        · text only (vision is off on the server)
+      {:else}
+        · {current?.vision ? "screenshots sent as images" : "text only"} (as set for this server)
+      {/if}
+    </p>
+  {/if}
 
   {#if adding}
     <form
-      class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3 sm:grid-cols-2"
+      class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3"
       onsubmit={(e) => {
         e.preventDefault();
         add();
       }}
     >
       <label class="space-y-1">
-        <span class="text-xs text-muted-foreground">Label (say which quant)</span>
-        <input bind:value={form.name} required placeholder="qwen4 UD-IQ4_XS" class="w-full rounded border border-input bg-background px-2 py-1" />
-      </label>
-      <label class="space-y-1">
-        <span class="text-xs text-muted-foreground">Model id</span>
-        <input bind:value={form.model} required placeholder="qwen4-35b-a3b" class="w-full rounded border border-input bg-background px-2 py-1" />
+        <span class="text-xs text-muted-foreground">Name for this server</span>
+        <input bind:value={form.name} required placeholder="workstation llama.cpp" class="w-full rounded border border-input bg-background px-2 py-1" />
       </label>
       <label class="space-y-1">
         <span class="text-xs text-muted-foreground">Base URL, ending in /v1</span>
@@ -104,11 +151,11 @@
         <span class="text-xs text-muted-foreground">API key (optional)</span>
         <input bind:value={form.api_key} type="password" autocomplete="off" class="w-full rounded border border-input bg-background px-2 py-1" />
       </label>
-      <label class="flex items-center gap-2 text-xs sm:col-span-2">
-        <input type="checkbox" bind:checked={form.vision} />
-        Send screenshots as images (the model must accept image input)
+      <label class="flex items-start gap-2 text-xs">
+        <input type="checkbox" bind:checked={form.vision} class="mt-0.5" />
+        <span>Send screenshots as images. Only used when the server cannot say whether it accepts images; llama.cpp reports it.</span>
       </label>
-      <div class="flex items-center gap-2 sm:col-span-2">
+      <div class="flex items-center gap-2">
         <button class="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground">Add</button>
         {#if error}<span class="text-xs text-red-300">{error}</span>{/if}
       </div>

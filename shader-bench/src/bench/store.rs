@@ -234,6 +234,10 @@ pub struct NewSession<'a> {
     pub kind: &'a str,
     pub title: &'a str,
     pub endpoint: &'a Endpoint,
+    /// What the session will actually use, as detected from the server
+    /// when it starts; these can differ from the endpoint's stored values.
+    pub model: &'a str,
+    pub vision: bool,
     pub server_info: Option<String>,
     pub system_prompt: &'a str,
     pub prompt_id: Option<i64>,
@@ -252,8 +256,8 @@ pub async fn insert_session(db: &SqlitePool, s: NewSession<'_>) -> Result<Sessio
     .bind(s.endpoint.id)
     .bind(&s.endpoint.name)
     .bind(&s.endpoint.base_url)
-    .bind(&s.endpoint.model)
-    .bind(s.endpoint.vision)
+    .bind(s.model)
+    .bind(s.vision)
     .bind(s.server_info)
     .bind(s.system_prompt)
     .bind(s.prompt_id)
