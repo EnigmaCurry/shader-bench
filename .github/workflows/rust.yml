@@ -11,8 +11,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  PROJECT_DIR: ${APP}
-  DATABASE_PATH: /home/runner/work/${APP}.db
+  PROJECT_DIR: shader-bench
+  DATABASE_PATH: /home/runner/work/shader-bench.db
 
 jobs:
   build:

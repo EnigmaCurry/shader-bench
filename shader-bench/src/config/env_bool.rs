@@ -5,7 +5,7 @@
 //! the dangerous direction on:
 //!
 //! ```text
-//! $ ${APP_PREFIX}AUTH_TRUSTED_FORWARDED_FOR=flase app config
+//! $ SHADER_BENCH_AUTH_TRUSTED_FORWARDED_FOR=flase app config
 //! trusted_forwarded_for = true
 //! ```
 //!
@@ -17,7 +17,7 @@
 use crate::errors::CliError;
 
 /// Env var prefix this binary reads its settings under.
-pub const ENV_PREFIX: &str = "${APP_PREFIX}";
+pub const ENV_PREFIX: &str = "SHADER_BENCH_";
 
 /// Settings whose value is a boolean, by env var suffix.
 ///

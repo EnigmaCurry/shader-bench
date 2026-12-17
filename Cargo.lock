@@ -345,66 +345,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "${APP}"
-version = "0.1.0"
-dependencies = [
- "acme-dns-client",
- "aide",
- "anyhow",
- "api-doc-macros",
- "app-macros",
- "askama",
- "async-trait",
- "axum",
- "axum-oidc",
- "axum-server",
- "base64 0.22.1",
- "bcrypt",
- "bytes",
- "chrono",
- "conf",
- "derivative",
- "dirs",
- "env_logger",
- "futures-util",
- "indexmap 2.12.1",
- "instant-acme",
- "log",
- "mime",
- "mime_guess",
- "rcgen",
- "regex",
- "rmp-serde",
- "rust-embed",
- "rustls 0.23.35",
- "rustls-pemfile 2.2.0",
- "schemars 0.9.0",
- "serde",
- "serde_json",
- "sha2",
- "shell-words",
- "sqlx",
- "strum",
- "strum_macros",
- "tempfile",
- "thiserror 2.0.17",
- "time",
- "tokio",
- "tokio-rustls-acme",
- "tokio-stream",
- "toml",
- "tower",
- "tower-http",
- "tower-sessions",
- "tower-sessions-sqlx-store",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "x509-parser",
-]
-
-[[package]]
 name = "axum-extra"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2842,6 +2782,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2859,6 +2810,16 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3357,6 +3318,67 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shader-bench"
+version = "0.1.0"
+dependencies = [
+ "acme-dns-client",
+ "aide",
+ "anyhow",
+ "api-doc-macros",
+ "app-macros",
+ "askama",
+ "async-trait",
+ "axum",
+ "axum-oidc",
+ "axum-server",
+ "base64 0.22.1",
+ "bcrypt",
+ "bytes",
+ "chrono",
+ "conf",
+ "derivative",
+ "dirs",
+ "env_logger",
+ "futures-util",
+ "indexmap 2.12.1",
+ "instant-acme",
+ "log",
+ "mime",
+ "mime_guess",
+ "rcgen",
+ "regex",
+ "rmp-serde",
+ "rpassword",
+ "rust-embed",
+ "rustls 0.23.35",
+ "rustls-pemfile 2.2.0",
+ "schemars 0.9.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "sqlx",
+ "strum",
+ "strum_macros",
+ "tempfile",
+ "thiserror 2.0.17",
+ "time",
+ "tokio",
+ "tokio-rustls-acme",
+ "tokio-stream",
+ "toml",
+ "tower",
+ "tower-http",
+ "tower-sessions",
+ "tower-sessions-sqlx-store",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3977,6 +3999,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

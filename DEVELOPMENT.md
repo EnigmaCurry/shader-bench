@@ -27,7 +27,7 @@ cargo install just
 just deps
 ```
 
-## Build and run development ${APP}
+## Build and run development shader-bench
 
 ```
 just run help
@@ -44,15 +44,15 @@ just build --release
 
 ```
 ## Add this to ~/.bashrc or equivalent:
-alias ${APP}='just -f ~/git/vendor/${GIT_USERNAME}/${APP}/Justfile run'
-source <(${APP} completions bash 2> /dev/null)
+alias shader-bench='just -f ~/git/vendor/enigmacurry/shader-bench/Justfile run'
+source <(shader-bench completions bash 2> /dev/null)
 ```
 
-In this example, `${APP}` is the name of the project, and
-`~/git/vendor/${GIT_USERNAME}/${APP}` is the directory where this
+In this example, `shader-bench` is the name of the project, and
+`~/git/vendor/enigmacurry/shader-bench` is the directory where this
 repository is cloned.
 
-With the alias setup, you can run `${APP}` from any directory, with
+With the alias setup, you can run `shader-bench` from any directory, with
 any arguments, and it will automatically rebuild from source, and then
 run it with those args. This will have full tab-completion in your shell.
 
@@ -65,13 +65,13 @@ just run [ARGS ...]
 
 # OR, from the compiled binary:
 
-${APP} [ARGS ..]
+shader-bench [ARGS ..]
 ```
 
 ## Testing
 
 This project has incomplete testing. [See the latest coverage
-report](https://${GIT_USERNAME}.github.io/${APP}/coverage/master/).
+report](https://enigmacurry.github.io/shader-bench/coverage/master/).
 
 ### Run tests
 
@@ -113,7 +113,7 @@ just merge-template-upstream
 This will copy all the changes from the current project directory into
 the template directory (`../rust-axum-template/template`),
 automatically reversing the project name (e.g., `axum-foo`) back into
-the original template var `${APP}` in the same files that the
+the original template var `shader-bench` in the same files that the
 template's setup.sh modified via `envsubst`. Finally it will git stage
 all the changes, ready to be commited to the rust-axum-template
 repository.

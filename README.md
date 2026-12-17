@@ -1,66 +1,330 @@
-# rust-axum-template
+# shader-bench
 
-An [Axum](https://github.com/tokio-rs/axum) server template for new Rust web projects. Includes SQLite, TLS (ACME/self-signed), OpenAPI docs, multiple auth backends, SvelteKit frontend, and GitHub Actions CI/CD.
+<!-- [![Crates.io](https://img.shields.io/crates/v/shader-bench?color=blue -->
+<!-- )](https://crates.io/crates/shader-bench) -->
+[![Coverage](https://img.shields.io/badge/Coverage-Report-purple)](https://enigmacurry.github.io/shader-bench/coverage/master/)
 
-For the full feature list, see the [template README](template/README.md).
+This is ALPHA software in-development.
 
-## Quick Start with an AI Agent
+## Features
 
-If you have an AI coding agent (Claude Code, Cursor, Copilot, etc.), you can create a new project with a prompt like:
+ * Single binary deployment.
+ * Embedded SQLite database.
+ * RESTFul JSON API built with
+   [axum](https://github.com/tokio-rs/axum).
+ * Built-in TLS with the following modes:
+   * ACME supporting TLS-ALPN-01 and DNS-01 challenge types. (e.g.,
+     when you need a production certificate from Let's Encrypt.)
+   * Automatic TLS with self-signed certificate (e.g., when using
+     certificate pinning).
+   * TLS with a provided certificate and key file (e.g., `.pem` files
+     that you rotate manually).
+   * None (plain HTTP) (e.g., when deployed behind a reverse proxy
+     that terminates TLS on its behalf).
+ * OpenAPI specification built with
+   [aide](https://github.com/tamasfe/aide/).
+   * Interactive API docs with your choice of
+     [Scalar](https://github.com/ScalaR/ScalaR),
+     [Redoc](https://github.com/Redocly/redoc), or [Swagger
+     UI](https://github.com/swagger-api/swagger-ui?tab=readme-ov-file).
+ * Multiple user authentication backends:
+   * Username / Password.
+   * Forward Auth via trusted header (Traefik Proxy or compatible proxy layer).
+   * OAuth (OIDC).
+ * Admin web interface.
+ * [Just](https://github.com/casey/just) enabled project build
+   targets.
+ * "12 factor" style configuration with [Conf](https://github.com/cbeck88/conf-rs)
+   * CLI argument parser.
+   * Enviornment variable parser.
+   * Config file parser.
+   * Factory defaults.
+   * Shell (tab) completion support for Bash / Fish / Zsh.
+ * GitHub actions for tests and releases:
+   * Test coverage report published to GitHub pages.
+   * Builds executables for multiple platforms.
+   * Builds Docker images for X86_64 and AArch64.
+   * Publishing crates to crates.io (disabled by default, uncomment in
+   [release.yml](template/.github/workflows/release.yml)).
 
-> Clone https://github.com/EnigmaCurry/rust-axum-template to a
-> directory named after my new project, then use the included `/create`
-> skill or follow the CLAUDE.md instructions to instantiate it.
+## Install from source code
 
-## Manual Setup
+ * Install Rust with [rustup](https://rustup.rs/).
+ * Install
+   [Just](https://github.com/casey/just?tab=readme-ov-file#installation)
+   (`cargo install just`)
+ * Clone this git repository to your workstation.
 
-### Prerequisites
-
- * [Rust](https://rustup.rs/) (via rustup)
- * [Just](https://github.com/casey/just?tab=readme-ov-file#packages) (`cargo install just`)
- * [pnpm](https://pnpm.io/installation) (for the SvelteKit frontend)
- * `envsubst` (e.g., `sudo apt install gettext`)
-
-### Create from GitHub template
-
- * [Create a new repository using this template](https://github.com/new?template_name=rust-axum-template&template_owner=EnigmaCurry).
- * The repository name you choose will become your app name.
- * In your repo's Settings > Pages > Source, set it to **GitHub Actions**.
-
-### Clone and render
-
-```bash
-git clone <your-new-repo-url>
-cd <your-app-name>
-./setup.sh
+```
+just build --release
 ```
 
-The script will prompt for:
+Find the built executable in `./target/release/shader-bench`. You can
+`install` it globally on your system:
 
- * **GIT_FORGE** — your git host domain (default: `github.com`)
- * **APP** — application name (alphanumeric with dashes, no spaces)
- * **GIT_USERNAME** — git forge username or org name
-
-It renders the template, builds the frontend, compiles the binary, and runs tests.
-
-You can also run it non-interactively:
-
-```bash
-APP="my-app" GIT_FORGE="github.com" GIT_USERNAME="myuser" ./setup.sh
+```
+sudo install \
+  target/release/shader-bench \
+  /usr/local/bin/shader-bench
 ```
 
-## After Setup
+## Install from binary release
 
-Once the build and tests pass, commit the generated files:
+This project is automatically built and released by GitHub actions.
+Each git tag of the format `vX.X.X` will trigger the
+[release.yml](.github/workflows/release.yml) action. 
 
-```bash
-git add .
-git commit -m "init"
-git push
+To make your first release, create the git tag `v0.1.0` and push it.
+It is required that the tag exactly matches the package version in
+[shader-bench/Cargo.toml](shader-bench/Cargo.toml).
+
+For future releases, you should use the `just bump-version` and `just
+release` targets (See [DEVELOPMENT.md](DEVELOPMENT.md)). These commands
+will automate the steps needed to cleanly upgrade the Cargo versions
+and to create a release branch + pull request.
+
+Binaries for Linux X86_64 and AArch64 are built and included in each
+release:
+
+ * [Download the latest release](https://github.com/enigmacurry/shader-bench/releases/latest)
+
+Docker images built for X86_64 and AArch64 are published on the GitHub
+container registry (`ghcr.io`):
+
+ * [Pull the latest Docker image](https://github.com/enigmacurry/shader-bench/pkgs/container/shader-bench)
+ 
+## Configuration
+
+The application uses a multi-source configuration system, consisting
+of the following layers (from highest to lowest priority):
+
+ 1. **Command line arguments**. Every configuration setting has a long
+    form CLI argument (e.g., `--some-setting foo`). Explicit args like
+    this have the highest priority and will override the same setting
+    from all other layers.
+
+ 2. **Environment variables**. Every configuration setting has an
+    associated environment variable with categorization prefix (e.g,
+    `CATEGORY_SOME_SETTING`). This is the preferred configuration
+    style for Docker containers.
+
+ 3. **User Defaults**. The application has an optional config file in
+    it's data root (`defaults.toml`). This file dynamically overrides
+    the application's *default* settings and help messages.
+
+ 4. **Application defaults**. Every configuration setting has a
+    default value compiled into the binary, used as a last resort.
+
+### Application storage (stateful data)
+
+The application needs a place to store its SQLite database files, ACME
+accounts, and TLS certificates. By default, the application creates
+files in `${XDG_DATA_HOME}/shader-bench`, or `${HOME}/.local/share/shader-bench`
+(if no `XDG_DATA_HOME` is set) or `./shader-bench-data` (if no `HOME`
+variable is set).
+
+If you want to use a different path, or if you want to support
+multiple instances of the app, you need to override the path using the
+command line argument `-C PATH` or `--root-dir PATH`.
+
+## Run
+
+Run `shader-bench --help` to find all of the available options. Here are a
+few examples of how you can run it:
+
+### Plain HTTP
+
+You should always use TLS, so only use plain HTTP if you are hosting
+behind a reverse proxy that terminates TLS for you:
+
+```
+shader-bench serve -v \
+  --net-host           shader-bench.example.org \
+  --net-listen-ip      0.0.0.0 \
+  --net-listen-port    8000 \
+  --auth-method        username_password \
 ```
 
-Run `just run help` to see available commands, or `just serve` to start the server.
+### Automatic self-signed TLS
 
-## Development & Releases
+```
+shader-bench serve -v \
+  --net-host               shader-bench.example.org \
+  --net-listen-ip          0.0.0.0 \
+  --net-listen-port        8443 \
+  --auth-method            username_password \
+  --tls-mode               self-signed
+```
 
-See [DEVELOPMENT.md](template/DEVELOPMENT.md) for testing, linting, and the release process.
+Note: self-signed certificates are not trusted in normal web browsers.
+Use Manual TLS or ACME for production.
+
+The above command will cache the self-signed CA and certificate files
+in your data directory. If you would rather create an ephemeral
+certificate, add the `--tls-self-signed-ephemeral` flag.
+
+### Manual TLS
+
+```
+shader-bench serve -v \
+  --net-host           shader-bench.example.org \
+  --net-listen-ip      0.0.0.0 \
+  --net-listen-port    8000 \
+  --auth-method        username_password \
+  --tls-mode           manual \
+  --tls-cert           /path/to/some/cert.pem \
+  --tls-key            /path/to/some/key.pem
+```
+
+### ACME (TLS-ALPN-01)
+
+```
+shader-bench serve -v \
+  --net-host               shader-bench.example.org \
+  --net-listen-ip          0.0.0.0 \
+  --net-listen-port        443 \
+  --auth-method            username_password \
+  --tls-mode               acme \
+  --tls-acme-challenge     tls-alpn-01 \
+  --tls-acme-directory-url https://acme-v02.api.letsencrypt.org/directory \
+  --tls-acme-email         ""
+```
+
+Note: TLS-ALPN-01 only work on port 443. So you need to run as `root`.
+
+### ACME (DNS-01 via ACME-DNS)
+
+```
+## Register your ACME-DNS account. 
+## Specify all of your domains (SANS) to get help with the CNAME records:
+shader-bench acme-dns-register \
+  --acme-dns-api-base      https://auth.acme-dns.io \
+  --net-host  shader-bench.example.org \
+  --tls-san ""
+
+## Follow the directions in the output of acme-dns-register.
+## Create the CNAME records it suggests for your domain.
+## Run the `dig` command it suggests to verify the records.
+
+## Loads ACME-DNS credentials and provisions cert on first run:
+shader-bench serve -v \
+  --net-host               shader-bench.example.org \
+  --net-listen-ip          0.0.0.0 \
+  --net-listen-port        8443 \
+  --auth-method            username_password \
+  --tls-mode               acme \
+  --tls-acme-challenge     dns-01 \
+  --tls-acme-directory-url https://acme-v02.api.letsencrypt.org/directory \
+  --acme-dns-api-base      https://auth.acme-dns.io
+```
+
+See optional fields: `--tls-acme-email` if you want to set your ACME
+account email address, `--tls-san` if you want additional SAN records
+for your certificate.
+
+## Write config file
+
+If you would like to transform your command line parameters and
+environment variables into a config file, you may use the `config`
+command.
+
+Here is the same ACME-DNS example as before, except instead of the
+`serve` command, it is using the `config` command:
+
+```
+shader-bench config -v \
+  --net-host               shader-bench.example.org \
+  --net-listen-ip          0.0.0.0 \
+  --net-listen-port        8443 \
+  --auth-method            username_password \
+  --tls-mode               acme \
+  --tls-acme-challenge     dns-01 \
+  --tls-acme-directory-url https://acme-v02.api.letsencrypt.org/directory \
+  --acme-dns-api-base      https://auth.acme-dns.io
+```
+
+This outputs the TOML configuration to stdout:
+
+```
+## Example shader-bench config ::
+## (Write this to ~/.local/share/shader-bench/defaults.toml)
+## CLI options and env vars will always supercede this file.
+
+[network]
+listen_ip = "0.0.0.0"
+listen_port = 8443
+host = "shader-bench.example.org"
+
+[session]
+check_seconds = 60
+expiry_seconds = 60480
+
+[auth]
+method = "UsernamePassword"
+
+[tls]
+mode = "Acme"
+sans = []
+acme_challenge = "Dns01"
+acme_directory_url = "https://acme-v02.api.letsencrypt.org/directory"
+self_signed_ephemeral = false
+acme_dns_api_base = "https://auth.acme-dns.io"
+```
+
+If you write this to `~/.local/share/shader-bench/defaults.toml`, then you
+can drop all the command line arguments and then just run `shader-bench
+serve` to use it.
+
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md)
+
+## Shell completion
+
+To set up tab completion in your favorite shell:
+
+### Bash
+
+Put this in your `~/.bashrc` or similar:
+
+```
+## Enable completion for Bash:
+source <(shader-bench completions bash)
+```
+
+### Zsh
+
+Put this in your `~/.zshrc` or similar:
+
+```
+# Enable completion for Zsh:
+source <(shader-bench completions zsh)
+```
+
+### Fish
+
+Put this in your `~/.config/fish/config.fish` or similar:
+
+```
+# Enable completion for Fish:
+shader-bench completions fish > ~/.config/fish/completions/shader-bench.fish
+```
+
+## Diff current project with the template
+
+Sometimes it's useful to show all of the changes to the project since
+the template was initialized. When you created the project from the
+template, it created the first commit containing all of the template
+files. You can use git diff to figure out the changeset. The Justfile
+wraps these commands for you:
+
+```
+## List only the names of the files added/modified since init:
+just template-changelog
+
+## List the full diff between the current state and first commit:
+just template-diff
+
+## List the differences of a couple of files:
+just template-diff Cargo.toml README.md
+```

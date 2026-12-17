@@ -16,7 +16,7 @@ ENV_DIST        := env_var_or_default("ENV_DIST", ".env-dist")
 CARGO_PROFILE   := env_var_or_default("CARGO_PROFILE","release")
 
 HOME         := env_var("HOME")
-APP          := "${APP}"
+APP          := "shader-bench"
 PROJECT_DIR  := ROOT / APP
 MANIFEST     := PROJECT_DIR / "Cargo.toml"
 CARGO_TOML   := MANIFEST
@@ -235,7 +235,7 @@ build-docker:
 # Serve the app by itself as a standalone binary
 serve *args:
     cd {{PROJECT_DIR}} && \
-    ${APP_PREFIX}AUTH_TRUSTED_FORWARDED_FOR=false \
+    SHADER_BENCH_AUTH_TRUSTED_FORWARDED_FOR=false \
     just run serve {{args}}
 
 # Serve the app in Docker with Traefik and ForwardAuth
@@ -243,23 +243,23 @@ serve-docker: build-docker
     ${DOCKER} run --rm -it \
     --name {{APP}} \
     -v ${DOCKER_VOLUME}:/data \
-    -e ${APP_PREFIX}AUTH_METHOD=forward_auth \
+    -e SHADER_BENCH_AUTH_METHOD=forward_auth \
     -e RUST_LOG \
     -e RUST_BACKTRACE \
     -e RUST_LIB_BACKTRACE \
-    -e ${APP_PREFIX}NET_LISTEN_IP \
-    -e ${APP_PREFIX}NET_LISTEN_PORT \
-    -e ${APP_PREFIX}AUTH_TRUSTED_PROXY \
-    -e ${APP_PREFIX}AUTH_TRUSTED_HEADER_NAME \
-    -e ${APP_PREFIX}AUTH_TRUSTED_FORWARDED_FOR_NAME \
-    -e ${APP_PREFIX}AUTH_TRUSTED_FORWARDED_FOR=true \
-    -e ${APP_PREFIX}SESSION_EXPIRY_SECONDS \
-    -e ${APP_PREFIX}SESSION_CHECK_SECONDS \
+    -e SHADER_BENCH_NET_LISTEN_IP \
+    -e SHADER_BENCH_NET_LISTEN_PORT \
+    -e SHADER_BENCH_AUTH_TRUSTED_PROXY \
+    -e SHADER_BENCH_AUTH_TRUSTED_HEADER_NAME \
+    -e SHADER_BENCH_AUTH_TRUSTED_FORWARDED_FOR_NAME \
+    -e SHADER_BENCH_AUTH_TRUSTED_FORWARDED_FOR=true \
+    -e SHADER_BENCH_SESSION_EXPIRY_SECONDS \
+    -e SHADER_BENCH_SESSION_CHECK_SECONDS \
     -l traefik.enable=true \
     -l traefik.http.routers.{{APP}}.rule=Host\(\`${APP_HOST}\`\) \
     -l traefik.http.routers.{{APP}}.entrypoints=websecure \
     -l traefik.http.routers.{{APP}}.tls=true \
-    -l traefik.http.services.{{APP}}.loadbalancer.server.port=${${APP_PREFIX}NET_LISTEN_PORT} \
+    -l traefik.http.services.{{APP}}.loadbalancer.server.port=${SHADER_BENCH_NET_LISTEN_PORT} \
     -l "traefik.http.routers.{{APP}}-login.rule=Host(\`${APP_HOST}\`) && PathPrefix(\`/login\`)" \
     -l traefik.http.routers.{{APP}}-login.entrypoints=websecure \
     -l traefik.http.routers.{{APP}}-login.tls=true \
@@ -272,17 +272,17 @@ serve-docker-plain: build-docker
     ${DOCKER} run --rm -it \
     --name {{APP}} \
     -v ${DOCKER_VOLUME}:/data \
-    -p ${${APP_PREFIX}NET_LISTEN_PORT}:${${APP_PREFIX}NET_LISTEN_PORT} \
-    -e ${APP_PREFIX}AUTH_METHOD=username_password \
-    -e ${APP_PREFIX}SESSION_SECURE=false \
+    -p ${SHADER_BENCH_NET_LISTEN_PORT}:${SHADER_BENCH_NET_LISTEN_PORT} \
+    -e SHADER_BENCH_AUTH_METHOD=username_password \
+    -e SHADER_BENCH_SESSION_SECURE=false \
     -e RUST_LOG \
     -e RUST_BACKTRACE \
     -e RUST_LIB_BACKTRACE \
-    -e ${APP_PREFIX}NET_LISTEN_IP \
-    -e ${APP_PREFIX}NET_LISTEN_PORT \
-    -e ${APP_PREFIX}SESSION_EXPIRY_SECONDS \
-    -e ${APP_PREFIX}SESSION_CHECK_SECONDS \
-    -e ${APP_PREFIX}AUTH_TRUSTED_FORWARDED_FOR=false \
+    -e SHADER_BENCH_NET_LISTEN_IP \
+    -e SHADER_BENCH_NET_LISTEN_PORT \
+    -e SHADER_BENCH_SESSION_EXPIRY_SECONDS \
+    -e SHADER_BENCH_SESSION_CHECK_SECONDS \
+    -e SHADER_BENCH_AUTH_TRUSTED_FORWARDED_FOR=false \
     ${DOCKER_IMAGE} serve
 
 # Apply database migrations in local database
@@ -320,7 +320,7 @@ dev: migrate insert-test-data serve
 dev-agent *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    PORT="${${APP_PREFIX}NET_LISTEN_PORT:-3000}"
+    PORT="${SHADER_BENCH_NET_LISTEN_PORT:-3000}"
     PID=$(pgrep -x "{{APP}}" || true)
     if [[ -n "$PID" ]]; then
         echo "Server already running (PID $PID) — killing it first..."
@@ -336,7 +336,7 @@ dev-agent *args:
 dev-agent-stop:
     #!/usr/bin/env bash
     set -euo pipefail
-    PORT="${${APP_PREFIX}NET_LISTEN_PORT:-3000}"
+    PORT="${SHADER_BENCH_NET_LISTEN_PORT:-3000}"
     PID=$(pgrep -x "{{APP}}" || true)
     if [[ -z "$PID" ]]; then
         echo "Server is not running"
