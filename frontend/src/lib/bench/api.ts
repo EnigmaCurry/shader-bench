@@ -1,19 +1,38 @@
 // Calls to /api/bench. Every response is the server's {data, error} envelope.
 
-function csrfToken(): string {
-  return document.body.dataset.csrf ?? "";
+// The CSRF token belongs to the browser's session and comes from
+// /api/whoami. (The token the server writes into the page's HTML is empty:
+// page requests are served outside the session middleware.)
+let tokenPromise: Promise<string> | null = null;
+
+function csrfToken(refresh = false): Promise<string> {
+  if (refresh) tokenPromise = null;
+  tokenPromise ??= fetch("/api/whoami", { credentials: "include" })
+    .then((r) => r.json())
+    .then((j) => j?.data?.session?.csrf_token ?? "");
+  return tokenPromise;
 }
 
 export async function api<T = any>(path: string, body?: unknown, method?: string): Promise<T> {
-  const init: RequestInit = { credentials: "include", method: method ?? (body === undefined ? "GET" : "POST") };
-  if (init.method !== "GET") {
-    init.headers = { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() };
-    init.body = JSON.stringify(body ?? {});
+  const verb = method ?? (body === undefined ? "GET" : "POST");
+  const send = async (refresh: boolean) => {
+    const init: RequestInit = { credentials: "include", method: verb };
+    if (verb !== "GET") {
+      init.headers = { "Content-Type": "application/json", "X-CSRF-Token": await csrfToken(refresh) };
+      init.body = JSON.stringify(body ?? {});
+    }
+    const res = await fetch(`/api/bench${path}`, init);
+    return { res, json: await res.json().catch(() => null) };
+  };
+
+  let { res, json } = await send(false);
+  // The session can be replaced under a page that stays open (it expires,
+  // or the server's database changes); fetch its new token and try once more.
+  if (res.status === 401 && String(json?.error ?? "").startsWith("csrf_")) {
+    ({ res, json } = await send(true));
   }
-  const res = await fetch(`/api/bench${path}`, init);
-  const json = await res.json().catch(() => null);
   if (!res.ok || json?.error) {
-    throw new Error(json?.error ?? json?.message ?? `${res.status} ${res.statusText}`);
+    throw new Error(json?.message ?? json?.error ?? `${res.status} ${res.statusText}`);
   }
   return json?.data as T;
 }
