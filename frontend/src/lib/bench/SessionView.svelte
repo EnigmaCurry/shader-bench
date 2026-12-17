@@ -192,6 +192,7 @@
     liveTools = [];
     live = { tokens: 0, requestStart: 0, firstToken: 0, lastToken: 0, turnStart: 0 };
     load().then(scrollDown);
+    loadPrompts();
     connect();
   });
 
@@ -305,6 +306,29 @@
     return call.name ?? "tool";
   }
 
+  // Saved prompts, to fill the message box from.
+  let prompts = $state<any[]>([]);
+  // The text last filled in from a saved prompt, so picking another one
+  // replaces it instead of piling up.
+  let filled = "";
+
+  async function loadPrompts() {
+    try {
+      prompts = await api("/prompts");
+    } catch {
+      // The list is a convenience; the composer works without it.
+    }
+  }
+
+  function fillFrom(promptId: number) {
+    const body = prompts.find((p) => p.id === promptId)?.body;
+    if (!body) return;
+    // Replace an empty box or a prompt put there by this menu; keep
+    // anything the person typed and add the prompt after it.
+    draft = !draft.trim() || draft === filled ? body : `${draft.trimEnd()}\n\n${body}`;
+    filled = draft === body ? body : "";
+  }
+
   // Saving a message as a benchmark prompt: which row is being named, and
   // what happened.
   let promptRow = $state<number | null>(null);
@@ -324,6 +348,7 @@
       promptNotice = `Saved as "${promptName.trim()}". Run it from Benchmark runs.`;
       promptRow = null;
       promptName = "";
+      loadPrompts();
     } catch (e) {
       promptNotice = String((e as Error).message);
     }
@@ -507,6 +532,22 @@
               Send
             </button>
             <span>Ctrl+Enter</span>
+            {#if prompts.length}
+              <select
+                class="ml-auto max-w-56 rounded border border-input bg-background px-2 py-1"
+                aria-label="Fill the message from a saved prompt"
+                value=""
+                onchange={(e) => {
+                  fillFrom(Number(e.currentTarget.value));
+                  e.currentTarget.value = "";
+                }}
+              >
+                <option value="" disabled>Use a saved prompt…</option>
+                {#each prompts as p}
+                  <option value={p.id}>{p.name} (v{p.id})</option>
+                {/each}
+              </select>
+            {/if}
             {#if dirty}<span class="text-amber-300">Your edits to the shader will be sent with this message.</span>{/if}
             {#if actionError}<span class="text-red-300">{actionError}</span>{/if}
           </div>
