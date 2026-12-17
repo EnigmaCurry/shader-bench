@@ -12,6 +12,8 @@ pub mod network;
 pub use network::NetworkConfig;
 pub mod serve;
 pub use serve::ServeConfig;
+pub mod bench;
+pub use bench::BenchConfig;
 pub mod render;
 pub use render::RenderConfig;
 pub mod set_password;
@@ -52,6 +54,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     #[conf(flatten)]
     pub tls: TlsConfig,
+    #[conf(flatten)]
+    pub bench: BenchConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

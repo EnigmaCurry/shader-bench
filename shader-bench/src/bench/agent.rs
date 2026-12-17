@@ -1,0 +1,604 @@
+//! The agent loop: ask the model, run the tools it calls, repeat.
+//!
+//! A turn starts from whatever conversation is stored for the session and
+//! ends when the model calls `done` (benchmark), answers without calling a
+//! tool, hits a limit, or is cancelled. Every request, tool call, shader
+//! version and screenshot along the way is written to the database.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use super::llm::{self, Delta, ToolCall};
+use super::renderer::{self, Rendered};
+use super::store::{self, Session};
+use super::Bench;
+use crate::render::FrameStats;
+
+/// Default instructions given to the model before the user's prompt.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "\
+You write GLSL fragment shaders. A harness compiles and renders what you write; you work through its tools.
+
+The shader is a single GLSL ES 3.00 fragment shader body. It must define:
+
+    void mainImage(out vec4 fragColor, in vec2 fragCoord)
+
+fragCoord is the pixel coordinate, from (0,0) at the bottom left to iResolution.xy at the top right. Write the pixel's colour to fragColor; alpha is ignored.
+
+These uniforms are already declared. Do not declare them, and do not write a #version line, precision statements or a main() function:
+
+    uniform vec3  iResolution;  // viewport size in pixels; z is 1.0
+    uniform float iTime;        // seconds since the start
+    uniform float iTimeDelta;   // seconds per frame
+    uniform float iFrameRate;   // frames per second
+    uniform int   iFrame;       // frame number
+    uniform vec4  iMouse;       // always zero here
+    uniform vec4  iDate;
+
+There are no textures, no input channels and no multi-pass buffers: everything is computed in this one shader. Each frame is rendered independently from iTime, so nothing carries over between frames.
+
+Tools:
+- set_shader replaces the whole shader source and reports whether it compiled. Always send the complete source, never a fragment or a diff.
+- screenshot renders the current shader at a given iTime and shows you the frame. Use it to check your work, and look at more than one moment when the shader is animated.
+
+The frame must render in a few seconds, so keep loop and ray-march step counts reasonable.";
+
+const BENCHMARK_SUFFIX: &str = "
+
+You are working on your own: nobody will answer questions. Decide for yourself, write the shader, look at screenshots, and improve it until it does what was asked. When you are satisfied, call the done tool with a short summary. Calling done ends the session, and the shader set at that moment is your result.";
+
+/// Sampling and limits for a session. Stored as JSON on the session row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    /// None leaves the server's own default in force.
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    /// Cap on tokens generated per request.
+    pub max_tokens: Option<u32>,
+    /// Requests the model may make in one turn.
+    pub max_steps: u32,
+    /// Wall-clock limit for one turn.
+    pub timeout_secs: u64,
+    /// Screenshot size.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            max_steps: 40,
+            timeout_secs: 1800,
+            width: 640,
+            height: 360,
+        }
+    }
+}
+
+pub fn system_prompt_for(kind: &str) -> String {
+    if kind == "benchmark" {
+        format!("{DEFAULT_SYSTEM_PROMPT}{BENCHMARK_SUFFIX}")
+    } else {
+        DEFAULT_SYSTEM_PROMPT.to_string()
+    }
+}
+
+fn tools(benchmark: bool) -> Value {
+    let mut tools = vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "set_shader",
+                "description": "Replace the whole shader with this source and compile it. Returns 'compiled' or the compiler's error log.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string", "description": "Complete GLSL source defining mainImage." }
+                    },
+                    "required": ["source"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "screenshot",
+                "description": "Render the current shader at one moment and return the frame.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "time": { "type": "number", "description": "Value of iTime in seconds, 0 or more." }
+                    },
+                    "required": ["time"]
+                }
+            }
+        }),
+    ];
+    if benchmark {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "done",
+                "description": "Declare the work finished. Ends the session; the current shader is the result.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": { "type": "string", "description": "One or two sentences on what the shader does." }
+                    },
+                    "required": ["summary"]
+                }
+            }
+        }));
+    }
+    Value::Array(tools)
+}
+
+/// How a turn ended: the session status to record, and the details.
+struct Ending {
+    status: &'static str,
+    error: Option<String>,
+    summary: Option<String>,
+}
+
+impl Ending {
+    fn status(status: &'static str) -> Self {
+        Self { status, error: None, summary: None }
+    }
+    fn error(message: impl Into<String>) -> Self {
+        Self { status: "error", error: Some(message.into()), summary: None }
+    }
+}
+
+/// Runs one turn to its end and records the outcome. Never fails: errors
+/// become the session's status.
+pub async fn run_turn(bench: &Bench, session_id: i64, cancel: Arc<Notify>) {
+    let session = match store::get_session(&bench.db, session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::error!("session {session_id}: could not load: {e}");
+            return;
+        }
+    };
+    let interactive = session.kind == "interactive";
+
+    // Set once the model is free and work begins; time spent queued behind
+    // another session is not counted.
+    let work_started: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let ending = tokio::select! {
+        ending = async {
+            let _guard = bench.model_lock().lock().await;
+            let _ = work_started.set(Instant::now());
+            match work(bench, &session).await {
+                Ok(ending) => ending,
+                Err(e) => Ending::error(format!("{e:#}")),
+            }
+        } => ending,
+        _ = cancel.notified() => Ending::status("cancelled"),
+    };
+    let turn_ms = work_started.get().map_or(0, |t| t.elapsed().as_millis() as i64);
+
+    // An interactive session is never finished: whatever happened, it goes
+    // back to waiting for the person, with any error kept for them to read.
+    let status = if interactive { "idle" } else { ending.status };
+    let error = match (interactive, ending.status) {
+        (true, "max_steps") => Some("stopped after the step limit for one turn".to_string()),
+        (true, "timeout") => Some("stopped after the time limit for one turn".to_string()),
+        _ => ending.error,
+    };
+    if let Err(e) = store::finish_turn(
+        &bench.db,
+        session_id,
+        status,
+        error.as_deref(),
+        ending.summary.as_deref(),
+        turn_ms,
+    )
+    .await
+    {
+        tracing::error!("session {session_id}: could not record the end of the turn: {e}");
+    }
+    bench.emit(session_id, "status", json!({ "status": status, "error": error }));
+}
+
+async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
+    let params: Params = serde_json::from_str(&session.params).unwrap_or_default();
+    let benchmark = session.kind == "benchmark";
+    let api_key = match session.endpoint_id {
+        Some(id) => store::get_endpoint(&bench.db, id).await?.and_then(|e| e.api_key),
+        None => None,
+    };
+
+    store::set_status(&bench.db, session.id, "running").await?;
+    bench.emit(session.id, "status", json!({ "status": "running" }));
+
+    let started = Instant::now();
+    let limit = Duration::from_secs(params.timeout_secs);
+
+    for _step in 0..params.max_steps {
+        let Some(remaining) = limit.checked_sub(started.elapsed()) else {
+            return Ok(Ending::status("timeout"));
+        };
+
+        let mut body = json!({
+            "model": session.model,
+            "messages": build_messages(bench, session).await?,
+            "tools": tools(benchmark),
+        });
+        if let Some(t) = params.temperature {
+            body["temperature"] = json!(t);
+        }
+        if let Some(p) = params.top_p {
+            body["top_p"] = json!(p);
+        }
+        if let Some(n) = params.max_tokens {
+            body["max_tokens"] = json!(n);
+        }
+
+        let request_id = store::insert_request(&bench.db, session.id).await?;
+        bench.emit(session.id, "request", json!({ "id": request_id, "state": "started" }));
+        let request_started = Instant::now();
+        let chat = llm::chat_stream(&bench.http, &session.base_url, api_key.as_deref(), body, |delta| {
+            let data = match delta {
+                Delta::Content(text) => json!({ "request_id": request_id, "content": text }),
+                Delta::Reasoning(text) => json!({ "request_id": request_id, "reasoning": text }),
+            };
+            bench.emit(session.id, "delta", data);
+        });
+        let result = match tokio::time::timeout(remaining, chat).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => {
+                let wall_ms = request_started.elapsed().as_millis() as i64;
+                store::fail_request(&bench.db, request_id, wall_ms, &format!("{e:#}")).await?;
+                return Ok(Ending::error(format!("{e:#}")));
+            }
+            Err(_) => {
+                let wall_ms = request_started.elapsed().as_millis() as i64;
+                store::fail_request(&bench.db, request_id, wall_ms, "turn time limit reached").await?;
+                return Ok(Ending::status("timeout"));
+            }
+        };
+        store::finish_request(&bench.db, request_id, &result).await?;
+        bench.emit(session.id, "request", json!({ "id": request_id, "state": "finished" }));
+
+        // Some servers leave tool call ids empty; the reply to each call
+        // needs one, so make them up.
+        let mut calls = result.tool_calls.clone();
+        for (i, call) in calls.iter_mut().enumerate() {
+            if call.id.is_empty() {
+                call.id = format!("call_{request_id}_{i}");
+            }
+        }
+
+        let mut assistant = json!({ "role": "assistant", "content": result.content });
+        if !result.reasoning.is_empty() {
+            assistant["reasoning_content"] = json!(result.reasoning);
+        }
+        if !calls.is_empty() {
+            assistant["tool_calls"] = calls
+                .iter()
+                .map(|c| json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": { "name": c.name, "arguments": c.arguments },
+                }))
+                .collect();
+        }
+        store::insert_message(&bench.db, session.id, &assistant).await?;
+        bench.emit(session.id, "message", json!({ "role": "assistant", "request_id": request_id }));
+
+        if calls.is_empty() {
+            if result.finish_reason.as_deref() == Some("length") {
+                return Ok(Ending::error("the model's answer was cut off by the token limit"));
+            }
+            // In a benchmark the model was told to call `done`; stopping
+            // without it is its own outcome.
+            return Ok(Ending::status(if benchmark { "no_done" } else { "idle" }));
+        }
+
+        let mut screenshots: Vec<(i64, f64)> = Vec::new();
+        let mut done: Option<String> = None;
+        for call in &calls {
+            let tool_started = Instant::now();
+            let outcome = run_tool(bench, session, &params, benchmark, call).await?;
+            let duration_ms = tool_started.elapsed().as_millis() as i64;
+
+            let tool_call_id = store::insert_tool_call(
+                &bench.db,
+                store::NewToolCall {
+                    session_id: session.id,
+                    request_id,
+                    name: &call.name,
+                    arguments: &call.arguments,
+                    ok: outcome.ok,
+                    result: &outcome.text,
+                    shader_id: outcome.shader_id,
+                    screenshot_id: outcome.screenshot.map(|(id, _)| id),
+                    duration_ms,
+                },
+            )
+            .await?;
+            store::insert_message(
+                &bench.db,
+                session.id,
+                &json!({ "role": "tool", "tool_call_id": call.id, "content": outcome.text }),
+            )
+            .await?;
+            bench.emit(
+                session.id,
+                "tool",
+                json!({
+                    "id": tool_call_id,
+                    "name": call.name,
+                    "ok": outcome.ok,
+                    "shader_id": outcome.shader_id,
+                    "screenshot_id": outcome.screenshot.map(|(id, _)| id),
+                }),
+            );
+            screenshots.extend(outcome.screenshot);
+            if outcome.done.is_some() {
+                done = outcome.done;
+            }
+        }
+
+        // Tool results are text only in this API, so the frames themselves
+        // go to the model in a message of their own, after all the results.
+        if session.vision && !screenshots.is_empty() {
+            let label = screenshots
+                .iter()
+                .map(|(_, t)| format!("iTime = {t} s"))
+                .collect::<Vec<_>>()
+                .join(", then ");
+            let mut content = vec![json!({
+                "type": "text",
+                "text": format!("[harness] The frame(s) you asked for, in order: {label}."),
+            })];
+            content.extend(screenshots.iter().map(|(id, _)| json!({ "type": "screenshot", "id": id })));
+            store::insert_message(&bench.db, session.id, &json!({ "role": "user", "content": content })).await?;
+        }
+
+        if let Some(summary) = done {
+            return Ok(Ending { status: "done", error: None, summary: Some(summary) });
+        }
+    }
+
+    Ok(Ending::status("max_steps"))
+}
+
+struct ToolOutcome {
+    ok: bool,
+    /// What the model is told.
+    text: String,
+    shader_id: Option<i64>,
+    /// Screenshot id and its iTime.
+    screenshot: Option<(i64, f64)>,
+    done: Option<String>,
+}
+
+impl ToolOutcome {
+    fn failed(text: impl Into<String>) -> Self {
+        Self { ok: false, text: text.into(), shader_id: None, screenshot: None, done: None }
+    }
+}
+
+async fn run_tool(
+    bench: &Bench,
+    session: &Session,
+    params: &Params,
+    benchmark: bool,
+    call: &ToolCall,
+) -> Result<ToolOutcome> {
+    let args: Value = match serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }) {
+        Ok(args) => args,
+        Err(e) => return Ok(ToolOutcome::failed(format!("The arguments were not valid JSON: {e}"))),
+    };
+
+    match call.name.as_str() {
+        "set_shader" => {
+            let Some(source) = args["source"].as_str() else {
+                return Ok(ToolOutcome::failed("Missing the 'source' argument (a string)."));
+            };
+            // Compiling means rendering a frame; its image is not kept.
+            let rendered = renderer::render(&bench.render, source, 0.0, params.width, params.height).await?;
+            let (compiled, log, text) = match rendered {
+                Rendered::Frame { .. } => (true, String::new(), "compiled".to_string()),
+                Rendered::ShaderError(log) => {
+                    let text = format!(
+                        "The shader did not compile. Line numbers refer to your source.\n{}",
+                        log.trim_end()
+                    );
+                    (false, log, text)
+                }
+                Rendered::Failed(why) => (false, why.clone(), why),
+            };
+            let shader_id = store::insert_shader(&bench.db, session.id, "model", source, compiled, &log).await?;
+            Ok(ToolOutcome { ok: compiled, text, shader_id: Some(shader_id), screenshot: None, done: None })
+        }
+
+        "screenshot" => {
+            let time = match &args["time"] {
+                Value::Null => 0.0,
+                v => match v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())) {
+                    Some(t) if t.is_finite() && (0.0..=86400.0).contains(&t) => t,
+                    _ => return Ok(ToolOutcome::failed("'time' must be a number of seconds, 0 or more.")),
+                },
+            };
+            let Some(shader) = store::latest_shader(&bench.db, session.id).await? else {
+                return Ok(ToolOutcome::failed("There is no shader yet. Call set_shader first."));
+            };
+            if !shader.compiled {
+                return Ok(ToolOutcome::failed(
+                    "The current shader does not compile, so there is nothing to render. Fix it with set_shader first.",
+                ));
+            }
+            match renderer::render(&bench.render, &shader.source, time as f32, params.width, params.height).await? {
+                Rendered::Frame { stats, png } => {
+                    let stats_json = serde_json::to_string(&stats)?;
+                    let id = store::insert_screenshot(&bench.db, session.id, shader.id, time, &stats_json, &png).await?;
+                    Ok(ToolOutcome {
+                        ok: true,
+                        text: describe_frame(&stats, time, session.vision),
+                        shader_id: Some(shader.id),
+                        screenshot: Some((id, time)),
+                        done: None,
+                    })
+                }
+                Rendered::ShaderError(log) => Ok(ToolOutcome::failed(format!("The shader did not compile:\n{log}"))),
+                Rendered::Failed(why) => Ok(ToolOutcome::failed(why)),
+            }
+        }
+
+        "done" if benchmark => {
+            let summary = args["summary"].as_str().unwrap_or("").to_string();
+            match store::latest_shader(&bench.db, session.id).await? {
+                Some(shader) if shader.compiled => Ok(ToolOutcome {
+                    ok: true,
+                    text: "Session ended.".to_string(),
+                    shader_id: Some(shader.id),
+                    screenshot: None,
+                    done: Some(summary),
+                }),
+                // Ending on a broken shader would throw the run away over
+                // what is usually a slip; say so and let it carry on.
+                Some(_) => Ok(ToolOutcome::failed(
+                    "Not finished: the current shader does not compile. Fix it with set_shader, then call done again.",
+                )),
+                None => Ok(ToolOutcome::failed(
+                    "Not finished: there is no shader yet. Write one with set_shader, then call done again.",
+                )),
+            }
+        }
+
+        other => Ok(ToolOutcome::failed(format!(
+            "There is no tool named '{other}'. The tools are set_shader, screenshot{}.",
+            if benchmark { " and done" } else { "" }
+        ))),
+    }
+}
+
+/// The text half of a screenshot result. Carries the numbers a model
+/// without vision has to go on, and flags the frames that are almost
+/// certainly mistakes.
+fn describe_frame(stats: &FrameStats, time: f64, vision: bool) -> String {
+    let [r, g, b] = stats.mean_rgb;
+    let mut text = format!(
+        "Rendered {}x{} at iTime = {time} s in {:.0} ms. Average colour rgb({:.2}, {:.2}, {:.2}); \
+         {:.0}% of pixels black, {:.0}% white; contrast (luma standard deviation) {:.3}.",
+        stats.width,
+        stats.height,
+        stats.draw_ms,
+        r,
+        g,
+        b,
+        stats.black_fraction * 100.0,
+        stats.white_fraction * 100.0,
+        stats.luma_stddev,
+    );
+    if stats.black_fraction > 0.995 {
+        text.push_str(" The frame is entirely black.");
+    } else if stats.white_fraction > 0.995 {
+        text.push_str(" The frame is entirely white.");
+    } else if stats.luma_stddev < 0.004 {
+        text.push_str(" The frame is one flat colour.");
+    }
+    if vision {
+        text.push_str(" The image follows in the next message.");
+    }
+    text
+}
+
+/// The conversation as the API wants it: the system prompt, then the stored
+/// messages with screenshot references replaced by the images themselves.
+async fn build_messages(bench: &Bench, session: &Session) -> Result<Vec<Value>> {
+    let mut messages = vec![json!({ "role": "system", "content": session.system_prompt })];
+    for row in store::list_messages(&bench.db, session.id).await? {
+        let mut body: Value = serde_json::from_str(&row.body)
+            .map_err(|e| anyhow!("message {} is not valid JSON: {e}", row.id))?;
+        if let Some(parts) = body["content"].as_array_mut() {
+            for part in parts.iter_mut() {
+                if part["type"] == "screenshot" {
+                    let id = part["id"].as_i64().unwrap_or(0);
+                    let png = store::screenshot_png(&bench.db, id)
+                        .await?
+                        .ok_or_else(|| anyhow!("screenshot {id} is missing"))?;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+                    *part = json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:image/png;base64,{encoded}") },
+                    });
+                }
+            }
+        }
+        messages.push(body);
+    }
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(black: f32, white: f32, stddev: f32) -> FrameStats {
+        FrameStats {
+            width: 640,
+            height: 360,
+            time: 0.0,
+            renderer: "test".into(),
+            compile_ms: 1.0,
+            draw_ms: 2.0,
+            mean_rgb: [0.1, 0.2, 0.3],
+            black_fraction: black,
+            white_fraction: white,
+            luma_stddev: stddev,
+        }
+    }
+
+    #[test]
+    fn a_black_frame_is_called_out() {
+        assert!(describe_frame(&stats(1.0, 0.0, 0.0), 0.0, false).contains("entirely black"));
+    }
+
+    #[test]
+    fn an_ordinary_frame_gets_no_warning() {
+        let text = describe_frame(&stats(0.1, 0.0, 0.2), 1.5, false);
+        assert!(!text.contains("entirely") && !text.contains("flat"), "{text}");
+        assert!(text.contains("iTime = 1.5 s"));
+    }
+
+    #[test]
+    fn only_vision_sessions_are_promised_an_image() {
+        assert!(describe_frame(&stats(0.1, 0.0, 0.2), 0.0, true).contains("next message"));
+        assert!(!describe_frame(&stats(0.1, 0.0, 0.2), 0.0, false).contains("next message"));
+    }
+
+    #[test]
+    fn only_benchmarks_get_the_done_tool() {
+        let names = |benchmark| -> Vec<String> {
+            tools(benchmark)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(false), ["set_shader", "screenshot"]);
+        assert_eq!(names(true), ["set_shader", "screenshot", "done"]);
+    }
+
+    #[test]
+    fn stored_params_missing_fields_fall_back_to_defaults() {
+        let p: Params = serde_json::from_str(r#"{"max_steps": 5}"#).unwrap();
+        assert_eq!(p.max_steps, 5);
+        assert_eq!(p.width, 640);
+        assert_eq!(p.timeout_secs, 1800);
+    }
+}

@@ -9,6 +9,7 @@ use logging::init_tracing;
 use std::io::Write;
 
 mod api_docs;
+mod bench;
 mod commands;
 mod config;
 mod errors;

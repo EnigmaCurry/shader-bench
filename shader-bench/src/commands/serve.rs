@@ -28,6 +28,7 @@ pub struct ServePlan {
     pub session_expiry_secs: u64,
     pub session_check_secs: u64,
     pub auth_config: AuthConfig,
+    pub bench_config: crate::config::BenchConfig,
 }
 
 fn plan_serve(cfg: &AppConfig, root_dir: &Path) -> Result<ServePlan, CliError> {
@@ -47,6 +48,7 @@ fn plan_serve(cfg: &AppConfig, root_dir: &Path) -> Result<ServePlan, CliError> {
         session_expiry_secs: cfg.session.expiry_seconds,
         session_check_secs: cfg.session.check_seconds,
         auth_config: cfg.auth.clone(),
+        bench_config: cfg.bench.clone(),
     })
 }
 
@@ -86,6 +88,7 @@ pub fn serve(cfg: AppConfig, root_dir: PathBuf) -> Result<(), CliError> {
         plan.session_check_secs,
         plan.tls_config,
         plan.auth_config,
+        plan.bench_config,
     ))
     .map_err(|e| {
         error!("server::run failed: {:#}", e);
@@ -414,6 +417,10 @@ fn plan_serve_builds_expected_db_url_and_addr() {
             mode: crate::config::TlsMode::None,
             // ..
             ..Default::default()
+        },
+        bench: crate::config::BenchConfig {
+            render_device: None,
+            render_timeout_secs: 20,
         },
     };
 

@@ -36,6 +36,7 @@ pub struct AppState {
     pub db: SqlitePool,
     pub auth_config: AuthConfig,
     pub shutdown_tx: tokio::sync::broadcast::Sender<()>,
+    pub bench: crate::bench::Bench,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +92,7 @@ pub async fn run(
     session_check_secs: u64,
     tls_config: TlsConfig,
     auth_config: AuthConfig,
+    bench_config: crate::config::BenchConfig,
 ) -> anyhow::Result<()> {
     log_startup(&db_url)?;
 
@@ -114,10 +116,17 @@ pub async fn run(
     let (shutdown_tx, _) = tokio::sync::broadcast::channel::<()>(1);
 
     // Shared state + router
+    let bench = crate::bench::Bench::new(
+        db.clone(),
+        bench_config.render_device,
+        std::time::Duration::from_secs(bench_config.render_timeout_secs),
+    )
+    .await?;
     let state = AppState {
         db,
         auth_config,
         shutdown_tx: shutdown_tx.clone(),
+        bench,
     };
     let app = build_app(
         forward_auth_cfg,
