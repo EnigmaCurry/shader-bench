@@ -28,7 +28,7 @@ This is ALPHA software in-development.
    the code by hand, and see the shader run in a WebGL2 canvas. Any
    message can be saved as a benchmark prompt.
  * **Benchmark runs** (`/runs`): queue N runs of a saved prompt against a
-   model. The model has three tools: `set_shader` (returns the compile
+   model. The model has four tools: `set_shader` (returns the compile
    log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
    moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
