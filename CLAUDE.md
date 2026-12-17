@@ -9,6 +9,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 template supplies the whole infrastructure layer: CLI and configuration, auth,
 sessions, TLS, the SQLite layer, the SvelteKit SPA, and the build tooling.
 
+## Git workflow
+
+Commit finished work and push it to `master` without asking first. This
+project does not use the `dev` branch and pull-request flow that the
+template's skills (`/dev`, `/pr`, `/merge`) assume.
+
 ## Keep generic changes upstream
 
 **Before changing anything that is not specific to this app, ask whether a
