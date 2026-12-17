@@ -278,8 +278,16 @@
                     {STATUS_LABEL[r.status] ?? r.status}
                   </span>
                 </td>
-                <td class="px-3 py-2 whitespace-nowrap">{duration(r.active_ms)}</td>
-                <td class="px-3 py-2">{r.gen_tps ? r.gen_tps.toFixed(1) : ""}</td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  {r.live ? duration(r.live.turn_ms) : duration(r.active_ms)}
+                </td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  {#if r.live?.tps}
+                    <span title="Estimated from the request in progress">~{r.live.tps.toFixed(1)}</span>
+                  {:else}
+                    {r.gen_tps ? r.gen_tps.toFixed(1) : ""}
+                  {/if}
+                </td>
                 <td class="px-3 py-2">{r.requests}</td>
                 <td class="px-3 py-2">{count(r.completion_tokens)}</td>
                 <td class="px-3 py-2">{r.compile_failures}</td>

@@ -420,6 +420,7 @@ fn plan_serve_builds_expected_db_url_and_addr() {
         },
         bench: crate::config::BenchConfig {
             render_device: None,
+            egl_library: None,
             render_timeout_secs: 20,
         },
     };

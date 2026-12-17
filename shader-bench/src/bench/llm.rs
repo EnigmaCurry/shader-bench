@@ -38,6 +38,9 @@ pub struct ChatResult {
 pub enum Delta<'a> {
     Content(&'a str),
     Reasoning(&'a str),
+    /// A piece of a tool call: its name once, then its arguments (JSON
+    /// text) in fragments. Most of a shader arrives this way.
+    Tool { index: usize, name: Option<&'a str>, arguments: &'a str },
 }
 
 pub fn endpoint_url(base_url: &str, path: &str) -> String {
@@ -132,12 +135,13 @@ fn apply_event(
                 if let Some(id) = call["id"].as_str().filter(|s| !s.is_empty()) {
                     slot.id = id.to_string();
                 }
-                if let Some(name) = call["function"]["name"].as_str() {
+                let name = call["function"]["name"].as_str().filter(|s| !s.is_empty());
+                if let Some(name) = name {
                     slot.name.push_str(name);
                 }
-                if let Some(args) = call["function"]["arguments"].as_str() {
-                    slot.arguments.push_str(args);
-                }
+                let args = call["function"]["arguments"].as_str().unwrap_or("");
+                slot.arguments.push_str(args);
+                on_delta(Delta::Tool { index, name, arguments: args });
                 saw_token = true;
             }
         }

@@ -69,6 +69,9 @@ pub struct RenderRequest {
     /// A DRM node (`/dev/dri/renderD128`, `/dev/dri/card1`, or a symlink to
     /// one) naming the GPU to render on. None lets Mesa choose.
     pub device: Option<PathBuf>,
+    /// The EGL library to load. None searches for one, see
+    /// [`find_egl_library`].
+    pub egl_library: Option<PathBuf>,
 }
 
 /// What a render produced, as printed by `shader-bench render` on stdout.
@@ -122,6 +125,60 @@ type QueryDevicesFn =
 type QueryDeviceStringFn = unsafe extern "system" fn(*mut c_void, egl::Int) -> *const c_char;
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
+
+/// Finds an EGL library (libglvnd's `libEGL.so.1`) that this process can
+/// load, and returns the name or path to load it by.
+///
+/// `explicit` is used as given and nothing else is tried. Otherwise the
+/// dynamic linker's own search comes first, which is all most systems need.
+/// On NixOS that search finds nothing unless the environment was prepared
+/// (`nix-shell`, a wrapper), because libraries live in the store and not in
+/// a system directory; there, every libglvnd in /nix/store is tried, newest
+/// first. Any of them works: libglvnd only dispatches to the vendor library
+/// the system registers under /run/opengl-driver.
+pub fn find_egl_library(explicit: Option<&Path>) -> Result<PathBuf> {
+    // SAFETY: loading libEGL runs its initialisers, which have no
+    // preconditions; the library is dropped again right away.
+    let loads = |candidate: &Path| unsafe { libloading::Library::new(candidate) }.is_ok();
+
+    if let Some(path) = explicit {
+        // SAFETY: as above.
+        return match unsafe { libloading::Library::new(path) } {
+            Ok(_) => Ok(path.to_path_buf()),
+            Err(e) => Err(anyhow!("could not load the EGL library {}: {e}", path.display())),
+        };
+    }
+
+    for name in ["libEGL.so.1", "libEGL.so"] {
+        if loads(Path::new(name)) {
+            return Ok(PathBuf::from(name));
+        }
+    }
+
+    let mut in_store: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir("/nix/store")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains("-libglvnd-"))
+        .map(|entry| entry.path().join("lib/libEGL.so.1"))
+        .filter(|lib| lib.is_file())
+        .map(|lib| {
+            let modified = lib.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            (modified, lib)
+        })
+        .collect();
+    // Store paths all carry the same timestamp, so the path decides ties
+    // and the order is the same on every run.
+    in_store.sort_by(|a, b| b.cmp(a));
+    if let Some((_, lib)) = in_store.into_iter().find(|(_, lib)| loads(lib)) {
+        return Ok(lib);
+    }
+
+    bail!(
+        "no EGL library found: libEGL.so.1 is not on the library search path. Install libglvnd \
+         (or Mesa's EGL), or name the file with --egl-library / SHADER_BENCH_EGL_LIBRARY"
+    )
+}
 
 /// Finds the EGL device backed by the DRM node at `wanted`.
 fn find_device(egl: &Egl, wanted: &Path) -> Result<*mut c_void> {
@@ -184,10 +241,16 @@ struct GlContext {
 }
 
 impl GlContext {
-    fn new(device: Option<&Path>) -> Result<Self> {
-        // SAFETY: loads the system libEGL; nothing else in this process uses it.
-        let egl = unsafe { Egl::load_required() }
-            .map_err(|e| anyhow!("could not load libEGL.so.1 (EGL 1.5): {e}"))?;
+    fn new(device: Option<&Path>, egl_library: Option<&Path>) -> Result<Self> {
+        let library = find_egl_library(egl_library)?;
+        // SAFETY: loads libEGL and reads its entry points; nothing else in
+        // this process uses EGL.
+        let egl = unsafe {
+            let lib = libloading::Library::new(&library)
+                .map_err(|e| anyhow!("could not load {}: {e}", library.display()))?;
+            Egl::load_required_from(lib)
+        }
+        .map_err(|e| anyhow!("{} does not provide EGL 1.5: {e}", library.display()))?;
 
         let display = match device {
             Some(path) => {
@@ -285,7 +348,7 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
     if req.width == 0 || req.height == 0 || req.width > 4096 || req.height > 4096 {
         bail!("size must be between 1x1 and 4096x4096");
     }
-    let ctx = GlContext::new(req.device.as_deref())?;
+    let ctx = GlContext::new(req.device.as_deref(), req.egl_library.as_deref())?;
     let gl = &ctx.gl;
     let (w, h) = (req.width as i32, req.height as i32);
 

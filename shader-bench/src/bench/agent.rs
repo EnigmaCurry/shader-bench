@@ -219,6 +219,7 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
     };
 
     store::set_status(&bench.db, session.id, "running").await?;
+    bench.live_turn_started(session.id);
     bench.emit(session.id, "status", json!({ "status": "running" }));
 
     let started = Instant::now();
@@ -245,12 +246,18 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
         }
 
         let request_id = store::insert_request(&bench.db, session.id).await?;
+        bench.live_request_started(session.id);
         bench.emit(session.id, "request", json!({ "id": request_id, "state": "started" }));
         let request_started = Instant::now();
         let chat = llm::chat_stream(&bench.http, &session.base_url, api_key.as_deref(), body, |delta| {
+            bench.live_chunk(session.id);
             let data = match delta {
                 Delta::Content(text) => json!({ "request_id": request_id, "content": text }),
                 Delta::Reasoning(text) => json!({ "request_id": request_id, "reasoning": text }),
+                Delta::Tool { index, name, arguments } => json!({
+                    "request_id": request_id,
+                    "tool": { "index": index, "name": name, "arguments": arguments },
+                }),
             };
             bench.emit(session.id, "delta", data);
         });

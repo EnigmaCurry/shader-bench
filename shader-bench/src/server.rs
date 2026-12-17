@@ -119,6 +119,7 @@ pub async fn run(
     let bench = crate::bench::Bench::new(
         db.clone(),
         bench_config.render_device,
+        bench_config.egl_library,
         std::time::Duration::from_secs(bench_config.render_timeout_secs),
     )
     .await?;

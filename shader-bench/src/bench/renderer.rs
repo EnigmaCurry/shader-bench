@@ -50,6 +50,9 @@ pub async fn render(
     if let Some(device) = &settings.device {
         cmd.arg("--render-device").arg(device);
     }
+    if let Some(library) = &settings.egl_library {
+        cmd.arg("--egl-library").arg(library);
+    }
 
     let child = cmd.spawn().context("could not start the renderer")?;
     let output = match tokio::time::timeout(settings.timeout, child.wait_with_output()).await {

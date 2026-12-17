@@ -219,11 +219,17 @@ struct ListQuery {
     kind: Option<String>,
 }
 
-async fn list_sessions(
-    State(state): State<AppState>,
-    Query(q): Query<ListQuery>,
-) -> ApiResult<Vec<store::SessionSummary>> {
-    Ok(json_ok(store::list_sessions(&state.db, q.kind.as_deref()).await?))
+async fn list_sessions(State(state): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult {
+    let sessions = store::list_sessions(&state.db, q.kind.as_deref()).await?;
+    let rows: Vec<Value> = sessions
+        .iter()
+        .map(|s| {
+            let mut row = serde_json::to_value(s).unwrap_or_default();
+            row["live"] = json!(state.bench.live(s.session.id));
+            row
+        })
+        .collect();
+    Ok(json_ok(json!(rows)))
 }
 
 #[derive(Deserialize)]
@@ -340,6 +346,7 @@ async fn get_session(State(state): State<AppState>, Path(id): Path<i64>) -> ApiR
     Ok(json_ok(json!({
         "session": summary,
         "running": state.bench.is_running(id),
+        "live": state.bench.live(id),
         "messages": messages,
         "requests": store::list_requests(&state.db, id).await?,
         "tool_calls": store::list_tool_calls(&state.db, id).await?,

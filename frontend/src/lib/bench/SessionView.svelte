@@ -12,6 +12,19 @@
   // Text of the answer being generated right now.
   let liveReasoning = $state("");
   let liveContent = $state("");
+  // Tool calls being written right now: name and the JSON arguments so far.
+  let liveTools = $state<{ name: string; args: string }[]>([]);
+
+  // Progress of the request in flight, counted from the stream as it
+  // arrives. One chunk is about one token, so the figures are estimates
+  // until the request finishes and the server's own numbers replace them.
+  let live = $state({ tokens: 0, requestStart: 0, firstToken: 0, lastToken: 0, turnStart: 0 });
+  let now = $state(0);
+  let ticker: ReturnType<typeof setInterval> | null = null;
+
+  const liveRate = $derived(
+    live.tokens > 1 && live.lastToken > live.firstToken ? ((live.tokens - 1) * 1000) / (live.lastToken - live.firstToken) : null,
+  );
 
   // Which shader version the canvas and editor show. null follows the newest.
   let pinnedShaderId = $state<number | null>(null);
@@ -88,6 +101,20 @@
       if (!busyStatus(fresh.session.status)) {
         liveReasoning = "";
         liveContent = "";
+        liveTools = [];
+      } else if (firstLoad && fresh.live) {
+        // Opened mid-turn: start the counters from where the server is.
+        const t = performance.now();
+        live = {
+          tokens: fresh.live.tokens ?? 0,
+          turnStart: t - (fresh.live.turn_ms ?? 0),
+          requestStart: fresh.live.request_ms != null ? t - fresh.live.request_ms : 0,
+          firstToken:
+            fresh.live.request_ms != null && fresh.live.first_token_ms != null
+              ? t - fresh.live.request_ms + fresh.live.first_token_ms
+              : 0,
+          lastToken: fresh.live.tokens ? t : 0,
+        };
       }
     } catch (e) {
       loadError = String((e as Error).message);
@@ -114,16 +141,38 @@
       const data = JSON.parse((e as MessageEvent).data).data;
       if (data.reasoning) liveReasoning += data.reasoning;
       if (data.content) liveContent += data.content;
+      if (data.tool) {
+        const i = data.tool.index ?? 0;
+        while (liveTools.length <= i) liveTools.push({ name: "", args: "" });
+        if (data.tool.name) liveTools[i].name += data.tool.name;
+        liveTools[i].args += data.tool.arguments ?? "";
+      }
+      const t = performance.now();
+      if (!live.firstToken) live.firstToken = t;
+      live.lastToken = t;
+      live.tokens++;
       scrollDown();
     });
     source.addEventListener("message", () => {
       liveReasoning = "";
       liveContent = "";
+      liveTools = [];
       scheduleLoad();
     });
-    for (const kind of ["tool", "request", "status"]) {
-      source.addEventListener(kind, scheduleLoad);
-    }
+    source.addEventListener("request", (e) => {
+      const data = JSON.parse((e as MessageEvent).data).data;
+      if (data.state === "started") {
+        const t = performance.now();
+        live = { ...live, tokens: 0, requestStart: t, firstToken: 0, lastToken: 0, turnStart: live.turnStart || t };
+      }
+      scheduleLoad();
+    });
+    source.addEventListener("status", (e) => {
+      const data = JSON.parse((e as MessageEvent).data).data;
+      if (data.status === "running") live = { tokens: 0, requestStart: 0, firstToken: 0, lastToken: 0, turnStart: performance.now() };
+      scheduleLoad();
+    });
+    source.addEventListener("tool", scheduleLoad);
   }
 
   async function scrollDown() {
@@ -140,9 +189,36 @@
     pinnedShaderId = null;
     editorText = editorBase = canvasSource = "";
     liveReasoning = liveContent = draft = actionError = "";
+    liveTools = [];
+    live = { tokens: 0, requestStart: 0, firstToken: 0, lastToken: 0, turnStart: 0 };
     load().then(scrollDown);
     connect();
   });
+
+  // A clock for the live readout, only while something is running.
+  $effect(() => {
+    if (busy && !ticker) {
+      now = performance.now();
+      ticker = setInterval(() => (now = performance.now()), 250);
+    } else if (!busy && ticker) {
+      clearInterval(ticker);
+      ticker = null;
+    }
+  });
+
+  // What the model is writing into a tool call, readable: for set_shader
+  // the GLSL itself, pulled out of the half-finished JSON.
+  function liveToolText(tool: { name: string; args: string }): string {
+    if (tool.name !== "set_shader") return tool.args;
+    const start = tool.args.search(/"source"\s*:\s*"/);
+    if (start < 0) return "";
+    const raw = tool.args.slice(tool.args.indexOf('"', tool.args.indexOf(":", start)) + 1);
+    return raw
+      .replace(/\\(n|t|"|\\|\/)/g, (_, c) => (c === "n" ? "\n" : c === "t" ? "\t" : c))
+      .replace(/"\s*}?\s*$/, "");
+  }
+
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
   // Show a newly selected or newly written shader, unless the person has
   // unsaved edits of their own in the editor.
@@ -164,6 +240,7 @@
     source?.close();
     if (refreshTimer) clearTimeout(refreshTimer);
     if (compileTimer) clearTimeout(compileTimer);
+    if (ticker) clearInterval(ticker);
   });
 
   function onEdit() {
@@ -285,6 +362,27 @@
         {/if}
       </header>
 
+      {#if session.status === "running"}
+        <div
+          class="flex flex-wrap gap-x-4 gap-y-1 border-b border-border bg-sky-500/5 px-3 py-1.5 text-xs text-muted-foreground tabular-nums"
+          aria-live="off"
+        >
+          <span>Request {detail.requests.length || 1}</span>
+          {#if live.firstToken}
+            <span class="text-foreground">{liveRate ? `~${liveRate.toFixed(1)} tok/s` : "starting…"}</span>
+            <span>~{count(live.tokens)} tokens</span>
+          {:else if live.requestStart}
+            <span class="text-foreground">Reading the prompt… {seconds(now - live.requestStart)}</span>
+          {/if}
+          {#if live.requestStart && live.firstToken}
+            <span>first token after {seconds(live.firstToken - live.requestStart)}</span>
+          {/if}
+          {#if live.turnStart}
+            <span class="ml-auto">working for {duration(now - live.turnStart)}</span>
+          {/if}
+        </div>
+      {/if}
+
       <div bind:this={timeline} class="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
         {#each rows as row (row.id)}
           {#if row.kind === "user"}
@@ -359,7 +457,7 @@
           {/if}
         {/each}
 
-        {#if liveReasoning || liveContent}
+        {#if liveReasoning || liveContent || liveTools.length}
           <div class="space-y-2">
             {#if liveReasoning}
               <div class="border-l-2 border-border pl-3 text-xs whitespace-pre-wrap text-muted-foreground">{liveReasoning}</div>
@@ -367,6 +465,12 @@
             {#if liveContent}
               <div class="whitespace-pre-wrap">{liveContent}</div>
             {/if}
+            {#each liveTools as tool}
+              <div class="font-mono text-xs text-sky-300">→ {tool.name || "tool"}…</div>
+              {#if liveToolText(tool)}
+                <pre class="max-h-64 overflow-hidden rounded border border-border bg-background p-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground"><span class="block">{liveToolText(tool).split("\n").slice(-14).join("\n")}</span></pre>
+              {/if}
+            {/each}
           </div>
         {:else if session.status === "running"}
           <p class="text-xs text-muted-foreground">Working…</p>

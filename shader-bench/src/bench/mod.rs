@@ -9,7 +9,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -29,7 +29,23 @@ pub struct RenderSettings {
     /// This program; screenshots are made by running its `render` command.
     pub exe: PathBuf,
     pub device: Option<PathBuf>,
+    /// Resolved once at startup and handed to every render, so the search
+    /// is not repeated per frame.
+    pub egl_library: Option<PathBuf>,
     pub timeout: Duration,
+}
+
+/// Progress of a turn in flight. Kept in memory only: it exists so a run can
+/// be watched, and the request's real figures replace it when it finishes.
+#[derive(Debug, Clone, Copy)]
+struct Live {
+    turn_started: Instant,
+    request_started: Option<Instant>,
+    first_token: Option<Instant>,
+    last_token: Option<Instant>,
+    /// Stream chunks received for this request. Servers send about one
+    /// token per chunk, so this is an estimate of tokens generated.
+    chunks: u64,
 }
 
 pub struct BenchInner {
@@ -39,6 +55,7 @@ pub struct BenchInner {
     pub render: RenderSettings,
     /// Sessions with a turn in flight, and how to cancel each.
     running: Mutex<HashMap<i64, Arc<Notify>>>,
+    live: Mutex<HashMap<i64, Live>>,
     /// One model, one GPU: turns run one at a time, in arrival order.
     model_lock: tokio::sync::Mutex<()>,
 }
@@ -55,7 +72,24 @@ impl std::ops::Deref for Bench {
 }
 
 impl Bench {
-    pub async fn new(db: SqlitePool, device: Option<PathBuf>, render_timeout: Duration) -> anyhow::Result<Self> {
+    pub async fn new(
+        db: SqlitePool,
+        device: Option<PathBuf>,
+        egl_library: Option<PathBuf>,
+        render_timeout: Duration,
+    ) -> anyhow::Result<Self> {
+        // Say now, not at the first screenshot of a run, if rendering
+        // cannot work. The server still starts: reading old runs needs no GPU.
+        let egl_library = match crate::render::find_egl_library(egl_library.as_deref()) {
+            Ok(path) => {
+                tracing::info!("renderer will load EGL from {}", path.display());
+                Some(path)
+            }
+            Err(e) => {
+                tracing::error!("shaders cannot be rendered: {e:#}");
+                egl_library
+            }
+        };
         // A turn that was in flight when the server last stopped can never
         // finish; say so instead of leaving it "running" forever.
         store::fail_interrupted(&db).await?;
@@ -67,8 +101,9 @@ impl Bench {
             db,
             http,
             events,
-            render: RenderSettings { exe: std::env::current_exe()?, device, timeout: render_timeout },
+            render: RenderSettings { exe: std::env::current_exe()?, device, egl_library, timeout: render_timeout },
             running: Mutex::new(HashMap::new()),
+            live: Mutex::new(HashMap::new()),
             model_lock: tokio::sync::Mutex::new(()),
         })))
     }
@@ -96,6 +131,7 @@ impl Bench {
         let bench = self.clone();
         tokio::spawn(async move {
             agent::run_turn(&bench, session_id, cancel).await;
+            bench.live.lock().unwrap().remove(&session_id);
             bench.running.lock().unwrap().remove(&session_id);
         });
         true
@@ -113,6 +149,58 @@ impl Bench {
             }
             None => false,
         }
+    }
+
+    /// The model has started working on this session.
+    pub(crate) fn live_turn_started(&self, session_id: i64) {
+        self.live.lock().unwrap().insert(
+            session_id,
+            Live { turn_started: Instant::now(), request_started: None, first_token: None, last_token: None, chunks: 0 },
+        );
+    }
+
+    /// A new request was sent; its counters start from zero.
+    pub(crate) fn live_request_started(&self, session_id: i64) {
+        if let Some(live) = self.live.lock().unwrap().get_mut(&session_id) {
+            live.request_started = Some(Instant::now());
+            live.first_token = None;
+            live.last_token = None;
+            live.chunks = 0;
+        }
+    }
+
+    /// One more chunk of the answer arrived.
+    pub(crate) fn live_chunk(&self, session_id: i64) {
+        if let Some(live) = self.live.lock().unwrap().get_mut(&session_id) {
+            let now = Instant::now();
+            live.first_token.get_or_insert(now);
+            live.last_token = Some(now);
+            live.chunks += 1;
+        }
+    }
+
+    /// Progress of the turn in flight for `session_id`, if there is one:
+    /// time in the turn and in the current request, and an estimate of the
+    /// tokens generated so far and their rate.
+    pub fn live(&self, session_id: i64) -> Option<serde_json::Value> {
+        let live = *self.live.lock().unwrap().get(&session_id)?;
+        let ms = |t: Instant| t.elapsed().as_millis() as u64;
+        // Rate over the time tokens were actually arriving, so waiting for
+        // the prompt to be read does not drag it down.
+        let rate = match (live.first_token, live.last_token) {
+            (Some(first), Some(last)) if live.chunks > 1 => {
+                let secs = last.duration_since(first).as_secs_f64();
+                (secs > 0.0).then(|| (live.chunks - 1) as f64 / secs)
+            }
+            _ => None,
+        };
+        Some(serde_json::json!({
+            "turn_ms": ms(live.turn_started),
+            "request_ms": live.request_started.map(ms),
+            "first_token_ms": live.request_started.zip(live.first_token).map(|(s, f)| f.duration_since(s).as_millis() as u64),
+            "tokens": live.chunks,
+            "tps": rate,
+        }))
     }
 
     pub(crate) fn model_lock(&self) -> &tokio::sync::Mutex<()> {

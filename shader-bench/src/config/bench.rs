@@ -11,6 +11,11 @@ pub struct BenchConfig {
     #[arg(long = "render-device", env = "RENDER_DEVICE")]
     pub render_device: Option<PathBuf>,
 
+    /// EGL library the renderer loads (libglvnd's libEGL.so.1). Unset
+    /// searches the library path, then /nix/store.
+    #[arg(long = "egl-library", env = "EGL_LIBRARY")]
+    pub egl_library: Option<PathBuf>,
+
     /// Seconds a single frame may take before the renderer is killed.
     #[arg(long = "render-timeout-secs", env = "RENDER_TIMEOUT_SECS")]
     #[conf(default(20u64))]

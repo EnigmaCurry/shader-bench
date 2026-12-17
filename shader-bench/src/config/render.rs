@@ -33,5 +33,10 @@ app_conf_root! {
         /// Unset lets Mesa choose.
         #[arg(long = "render-device", env = "RENDER_DEVICE")]
         pub render_device: Option<PathBuf>,
+
+        /// EGL library to load (libglvnd's libEGL.so.1). Unset searches the
+        /// library path, then /nix/store.
+        #[arg(long = "egl-library", env = "EGL_LIBRARY")]
+        pub egl_library: Option<PathBuf>,
     }
 }

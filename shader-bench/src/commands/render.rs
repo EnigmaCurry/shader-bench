@@ -25,6 +25,7 @@ pub fn render_command<W1: Write, W2: Write>(
         width: args.width,
         height: args.height,
         device: args.render_device,
+        egl_library: args.egl_library,
     })?;
 
     let (report, failed) = match outcome {
