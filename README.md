@@ -32,6 +32,10 @@ This is ALPHA software in-development.
    log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
    moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
+ * **Reference images**: attach up to four images to a workbench message
+   (button or paste) or to a benchmark prompt, to show the model what you
+   are after. They need a model server with vision on. The browser scales
+   them to 1024 pixels on the longest side before upload.
  * **Video export**: under the canvas, "Download MP4" renders a chosen
    number of seconds of the shader shown (H.264, 60 fps, from `iTime` 0).
    Needs `ffmpeg` on the PATH, or `SHADER_BENCH_FFMPEG` naming it. From the

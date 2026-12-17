@@ -6,7 +6,7 @@ use std::time::Duration;
 use aide::axum::ApiRouter;
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{StatusCode, header},
     response::{
         IntoResponse, Response,
@@ -41,6 +41,10 @@ pub fn router() -> ApiRouter<AppState> {
         .route("/shaders/{id}", get(get_shader))
         .route("/screenshots/{id}", get(get_screenshot))
         .route("/video", post(export_video))
+        .route("/images", post(upload_image))
+        .route("/images/{id}", get(get_image))
+        // Room for a reference image sent as base64 in JSON.
+        .layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES * 2))
 }
 
 type ApiResult<T = Value> = Result<ApiJson<T>, AppError>;
@@ -204,13 +208,101 @@ async fn list_prompts(State(state): State<AppState>) -> ApiResult<Vec<store::Pro
 struct PromptBody {
     name: String,
     body: String,
+    /// Reference images, by id from POST /images.
+    #[serde(default)]
+    images: Vec<i64>,
 }
+
+// --- reference images --------------------------------------------------
+
+/// Largest reference image accepted, after the browser has scaled it down.
+const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+/// Most reference images on one prompt or message.
+const MAX_IMAGES: usize = 4;
+
+#[derive(Deserialize)]
+struct ImageBody {
+    /// `data:image/png;base64,...`
+    data_url: String,
+}
+
+/// Splits a data URL into its MIME type and bytes, for the image types a
+/// vision model takes.
+fn decode_data_url(url: &str) -> Result<(String, Vec<u8>), &'static str> {
+    use base64::Engine as _;
+    let rest = url.strip_prefix("data:").ok_or("not a data URL")?;
+    let (meta, encoded) = rest.split_once(',').ok_or("not a data URL")?;
+    let mime = meta.strip_suffix(";base64").ok_or("the image must be base64 encoded")?;
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        return Err("the image must be a PNG, JPEG or WebP");
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| "the image data is not valid base64")?;
+    if data.is_empty() {
+        return Err("the image is empty");
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err("the image is larger than 6 MB");
+    }
+    Ok((mime.to_string(), data))
+}
+
+async fn upload_image(State(state): State<AppState>, Json(body): Json<ImageBody>) -> ApiResult {
+    match decode_data_url(&body.data_url) {
+        Ok((mime, data)) => Ok(json_ok(json!({ "id": store::insert_image(&state.db, &mime, &data).await? }))),
+        Err(why) => bad_request(why),
+    }
+}
+
+async fn get_image(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    match store::get_image(&state.db, id).await? {
+        Some((mime, data)) => Ok((
+            [
+                (header::CONTENT_TYPE, mime),
+                // An image row never changes.
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+            ],
+            data,
+        )
+            .into_response()),
+        None => Ok(StatusCode::NOT_FOUND.into_response()),
+    }
+}
+
+/// Why these images cannot go on a prompt or message, if they cannot.
+async fn images_problem(state: &AppState, images: &[i64]) -> Result<Option<String>, AppError> {
+    if images.len() > MAX_IMAGES {
+        return Ok(Some(format!("at most {MAX_IMAGES} reference images")));
+    }
+    for id in images {
+        if !store::image_exists(&state.db, *id).await? {
+            return Ok(Some(format!("reference image {id} does not exist")));
+        }
+    }
+    Ok(None)
+}
+
+/// A user message: plain text, or text followed by its reference images.
+fn user_message(text: &str, images: &[i64]) -> Value {
+    if images.is_empty() {
+        return json!({ "role": "user", "content": text });
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    parts.extend(images.iter().map(|id| json!({ "type": "image", "id": id })));
+    json!({ "role": "user", "content": parts })
+}
+
+const NEEDS_VISION: &str = "this has reference images, but the model server is text-only (its vision is off), so it could not see them";
 
 async fn save_prompt(State(state): State<AppState>, Json(body): Json<PromptBody>) -> ApiResult<store::Prompt> {
     if body.name.trim().is_empty() || body.body.trim().is_empty() {
         return bad_request("a prompt needs a name and some text");
     }
-    Ok(json_ok(store::save_prompt(&state.db, body.name.trim(), &body.body).await?))
+    if let Some(problem) = images_problem(&state, &body.images).await? {
+        return bad_request(&problem);
+    }
+    Ok(json_ok(store::save_prompt(&state.db, body.name.trim(), &body.body, &body.images).await?))
 }
 
 // --- sessions ----------------------------------------------------------
@@ -295,6 +387,9 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
         Ok(found) => found,
         Err(msg) => return bad_request(msg),
     };
+    if !vision && prompt.as_ref().is_some_and(|p| !p.image_ids().is_empty()) {
+        return bad_request(NEEDS_VISION);
+    }
     let system_prompt = body
         .system_prompt
         .filter(|s| !s.trim().is_empty())
@@ -319,7 +414,7 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
         )
         .await?;
         if let (true, Some(prompt)) = (benchmark, &prompt) {
-            store::insert_message(&state.db, session.id, &json!({ "role": "user", "content": prompt.body })).await?;
+            store::insert_message(&state.db, session.id, &user_message(&prompt.body, &prompt.image_ids())).await?;
             state.bench.spawn_turn(session.id);
         }
         ids.push(session.id);
@@ -424,6 +519,9 @@ struct MessageBody {
     /// A shader the person edited by hand since the model last saw the
     /// code; its source is shown to the model along with the message.
     shader_id: Option<i64>,
+    /// Reference images, by id from POST /images.
+    #[serde(default)]
+    images: Vec<i64>,
 }
 
 /// The person's turn in an interactive session; starts the model working.
@@ -444,6 +542,12 @@ async fn post_message(
     if body.text.trim().is_empty() {
         return bad_request("the message is empty");
     }
+    if let Some(problem) = images_problem(&state, &body.images).await? {
+        return bad_request(&problem);
+    }
+    if !session.vision && !body.images.is_empty() {
+        return bad_request(NEEDS_VISION);
+    }
     let mut text = body.text.clone();
     if let Some(shader_id) = body.shader_id {
         match store::get_shader(&state.db, shader_id).await? {
@@ -458,7 +562,7 @@ async fn post_message(
             _ => return not_found("shader"),
         }
     }
-    store::insert_message(&state.db, id, &json!({ "role": "user", "content": text })).await?;
+    store::insert_message(&state.db, id, &user_message(&text, &body.images)).await?;
     state.bench.spawn_turn(id);
     Ok(json_ok(json!({})))
 }
@@ -606,6 +710,24 @@ mod tests {
             archived: false,
             created_at: String::new(),
         }
+    }
+
+    #[test]
+    fn data_urls_are_decoded_and_limited_to_image_types() {
+        assert_eq!(decode_data_url("data:image/png;base64,aGk="), Ok(("image/png".to_string(), b"hi".to_vec())));
+        assert!(decode_data_url("data:text/html;base64,aGk=").unwrap_err().contains("PNG"));
+        assert!(decode_data_url("data:image/png,hi").unwrap_err().contains("base64"));
+        assert!(decode_data_url("https://example.com/a.png").is_err());
+        assert!(decode_data_url("data:image/png;base64,").unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn a_message_with_images_carries_them_after_the_text() {
+        assert_eq!(user_message("hi", &[]), json!({ "role": "user", "content": "hi" }));
+        assert_eq!(
+            user_message("hi", &[7, 9])["content"],
+            json!([{ "type": "text", "text": "hi" }, { "type": "image", "id": 7 }, { "type": "image", "id": 9 }])
+        );
     }
 
     #[test]

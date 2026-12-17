@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import EndpointPicker from "$lib/bench/EndpointPicker.svelte";
-  import { api, count, duration, quantOf, STATUS_LABEL, statusClass } from "$lib/bench/api";
+  import ImageAttach from "$lib/bench/ImageAttach.svelte";
+  import { api, parseJson, count, duration, quantOf, STATUS_LABEL, statusClass } from "$lib/bench/api";
 
   let runs = $state<any[]>([]);
   let prompts = $state<any[]>([]);
@@ -14,6 +15,7 @@
   let promptChoice = $state<number | "new">("new");
   let promptName = $state("");
   let promptBody = $state("");
+  let promptImages = $state<number[]>([]);
   let runCount = $state(3);
   let maxSteps = $state(40);
   let timeoutMin = $state(30);
@@ -47,6 +49,7 @@
     const p = prompts.find((x) => x.id === value);
     promptName = p?.name ?? "";
     promptBody = p?.body ?? "";
+    promptImages = parseJson(p?.images) ?? [];
   }
 
   async function start() {
@@ -57,7 +60,7 @@
     try {
       // Saving returns the existing row when nothing changed, so a prompt
       // edited here becomes a new version and old runs keep theirs.
-      const prompt = await api("/prompts", { name: promptName, body: promptBody });
+      const prompt = await api("/prompts", { name: promptName, body: promptBody, images: promptImages });
       prompts = await api("/prompts");
       promptChoice = prompt.id;
       const { ids } = await api("/sessions", {
@@ -154,10 +157,11 @@
     <textarea
       bind:value={promptBody}
       rows="5"
-      placeholder="Describe the shader to write. Changing the text saves a new version when you start."
+      placeholder="Describe the shader to write. Changing the text or the images saves a new version when you start."
       aria-label="Prompt text"
       class="w-full resize-y rounded border border-input bg-background p-2 text-sm"
     ></textarea>
+    <ImageAttach bind:ids={promptImages} />
 
     <div class="flex flex-wrap items-end gap-3 text-sm">
       <label class="space-y-1">

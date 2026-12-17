@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import ShaderCanvas from "./ShaderCanvas.svelte";
+  import ImageAttach from "./ImageAttach.svelte";
   import { api, apiBlob, contextOf, count, duration, parseJson, quantOf, STATUS_LABEL, statusClass } from "./api";
 
   let { id, onchange }: { id: number; onchange?: () => void } = $props();
@@ -33,6 +34,9 @@
   let canvasSource = $state("");
 
   let draft = $state("");
+  // Reference images attached to the message being written.
+  let draftImages = $state<number[]>([]);
+  let attach = $state<ImageAttach>();
   let sending = $state(false);
   let rating = $state<number | null>(null);
   let notes = $state("");
@@ -65,10 +69,19 @@
     for (const m of detail.messages) {
       const body = m.body ?? {};
       if (body.role === "user") {
-        // The harness's own image-carrying message repeats what the tool
-        // result already shows.
-        if (Array.isArray(body.content)) continue;
-        out.push({ kind: "user", id: m.id, text: body.content });
+        if (Array.isArray(body.content)) {
+          // The harness's own screenshot-carrying message repeats what
+          // the tool result already shows.
+          if (body.content.some((p: any) => p.type === "screenshot")) continue;
+          out.push({
+            kind: "user",
+            id: m.id,
+            text: body.content.find((p: any) => p.type === "text")?.text ?? "",
+            images: body.content.filter((p: any) => p.type === "image").map((p: any) => p.id),
+          });
+          continue;
+        }
+        out.push({ kind: "user", id: m.id, text: body.content, images: [] });
       } else if (body.role === "assistant") {
         out.push({
           kind: "assistant",
@@ -266,8 +279,9 @@
         editorBase = editorText;
         pinnedShaderId = null;
       }
-      await api(`/sessions/${id}/messages`, { text: draft, shader_id: shaderId });
+      await api(`/sessions/${id}/messages`, { text: draft, shader_id: shaderId, images: draftImages });
       draft = "";
+      draftImages = [];
       await load();
       scrollDown();
     } catch (e) {
@@ -349,8 +363,12 @@
   }
 
   function fillFrom(promptId: number) {
-    const body = prompts.find((p) => p.id === promptId)?.body;
+    const prompt = prompts.find((p) => p.id === promptId);
+    const body = prompt?.body;
     if (!body) return;
+    // The prompt's reference images come with it.
+    const images: number[] = parseJson(prompt.images) ?? [];
+    draftImages = [...new Set([...draftImages, ...images])].slice(0, 4);
     // Replace an empty box or a prompt put there by this menu; keep
     // anything the person typed and add the prompt after it.
     draft = !draft.trim() || draft === filled ? body : `${draft.trimEnd()}\n\n${body}`;
@@ -369,10 +387,10 @@
     return text.replace(/^\[harness\] The user edited the shader by hand[\s\S]*?\n```\n\n/, "");
   }
 
-  async function savePrompt(text: string) {
+  async function savePrompt(text: string, images: number[]) {
     if (!promptName.trim()) return;
     try {
-      await api("/prompts", { name: promptName, body: ownText(text) });
+      await api("/prompts", { name: promptName, body: ownText(text), images });
       promptNotice = `Saved as "${promptName.trim()}". Run it from Benchmark runs.`;
       promptRow = null;
       promptName = "";
@@ -441,13 +459,22 @@
           {#if row.kind === "user"}
             <div class="rounded-lg bg-secondary p-3">
               <div class="whitespace-pre-wrap">{row.text}</div>
+              {#if row.images.length}
+                <div class="mt-2 flex flex-wrap gap-2">
+                  {#each row.images as imageId}
+                    <a href="/api/bench/images/{imageId}" target="_blank" rel="noreferrer">
+                      <img src="/api/bench/images/{imageId}" alt="Reference" class="h-24 w-auto rounded border border-border" />
+                    </a>
+                  {/each}
+                </div>
+              {/if}
               {#if interactive}
                 {#if promptRow === row.id}
                   <form
                     class="mt-2 flex items-center gap-2 text-xs"
                     onsubmit={(e) => {
                       e.preventDefault();
-                      savePrompt(row.text);
+                      savePrompt(row.text, row.images);
                     }}
                   >
                     <input
@@ -547,10 +574,20 @@
           <textarea
             bind:value={draft}
             onkeydown={onComposerKey}
+            onpaste={(e) => {
+              const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+              if (files.length) {
+                e.preventDefault();
+                attach?.addFiles(files);
+              }
+            }}
             rows="3"
             placeholder={rows.length ? "Ask for a change…" : "Describe the shader you want…"}
             class="w-full resize-y rounded border border-input bg-background p-2 text-sm outline-none focus:border-ring"
           ></textarea>
+          <div class="mt-1">
+            <ImageAttach bind:this={attach} bind:ids={draftImages} />
+          </div>
           <div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             <button
               class="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50"

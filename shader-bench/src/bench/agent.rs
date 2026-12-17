@@ -653,6 +653,17 @@ async fn build_messages(bench: &Bench, session: &Session) -> Result<Vec<Value>> 
                         "type": "image_url",
                         "image_url": { "url": format!("data:image/png;base64,{encoded}") },
                     });
+                } else if part["type"] == "image" {
+                    // A reference image the person attached.
+                    let id = part["id"].as_i64().unwrap_or(0);
+                    let (mime, data) = store::get_image(&bench.db, id)
+                        .await?
+                        .ok_or_else(|| anyhow!("reference image {id} is missing"))?;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+                    *part = json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{encoded}") },
+                    });
                 }
             }
         }

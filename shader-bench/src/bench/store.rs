@@ -29,6 +29,14 @@ pub struct Prompt {
     pub name: String,
     pub body: String,
     pub created_at: String,
+    /// Reference image ids, as a JSON array.
+    pub images: String,
+}
+
+impl Prompt {
+    pub fn image_ids(&self) -> Vec<i64> {
+        serde_json::from_str(&self.images).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -210,22 +218,47 @@ pub async fn get_prompt(db: &SqlitePool, id: i64) -> Result<Option<Prompt>> {
     sqlx::query_as("SELECT * FROM prompt WHERE id = ?1").bind(id).fetch_optional(db).await
 }
 
-/// Saves a prompt, reusing the newest row when name and text are unchanged.
-pub async fn save_prompt(db: &SqlitePool, name: &str, body: &str) -> Result<Prompt> {
-    let existing: Option<Prompt> =
-        sqlx::query_as("SELECT * FROM prompt WHERE name = ?1 AND body = ?2 ORDER BY id DESC LIMIT 1")
-            .bind(name)
-            .bind(body)
-            .fetch_optional(db)
-            .await?;
+/// Saves a prompt, reusing the newest row when its name, text and images
+/// are unchanged.
+pub async fn save_prompt(db: &SqlitePool, name: &str, body: &str, images: &[i64]) -> Result<Prompt> {
+    let images = serde_json::to_string(images).unwrap_or_else(|_| "[]".to_string());
+    let existing: Option<Prompt> = sqlx::query_as(
+        "SELECT * FROM prompt WHERE name = ?1 AND body = ?2 AND images = ?3 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(name)
+    .bind(body)
+    .bind(&images)
+    .fetch_optional(db)
+    .await?;
     if let Some(prompt) = existing {
         return Ok(prompt);
     }
-    sqlx::query_as("INSERT INTO prompt (name, body) VALUES (?1, ?2) RETURNING *")
+    sqlx::query_as("INSERT INTO prompt (name, body, images) VALUES (?1, ?2, ?3) RETURNING *")
         .bind(name)
         .bind(body)
+        .bind(&images)
         .fetch_one(db)
         .await
+}
+
+// --- reference images --------------------------------------------------
+
+pub async fn insert_image(db: &SqlitePool, mime: &str, data: &[u8]) -> Result<i64> {
+    sqlx::query_scalar("INSERT INTO image (mime, data) VALUES (?1, ?2) RETURNING id")
+        .bind(mime)
+        .bind(data)
+        .fetch_one(db)
+        .await
+}
+
+/// The image's MIME type and bytes.
+pub async fn get_image(db: &SqlitePool, id: i64) -> Result<Option<(String, Vec<u8>)>> {
+    sqlx::query_as("SELECT mime, data FROM image WHERE id = ?1").bind(id).fetch_optional(db).await
+}
+
+pub async fn image_exists(db: &SqlitePool, id: i64) -> Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM image WHERE id = ?1").bind(id).fetch_optional(db).await?;
+    Ok(found.is_some())
 }
 
 /// Prompts that ship with the program, as (name, text).
@@ -238,7 +271,7 @@ pub const PRESETS: &[(&str, &str)] = &[("Lighthouse", include_str!("../../preset
 
 pub async fn seed_presets(db: &SqlitePool) -> Result<()> {
     for (name, body) in PRESETS {
-        save_prompt(db, name, body.trim()).await?;
+        save_prompt(db, name, body.trim(), &[]).await?;
     }
     Ok(())
 }
