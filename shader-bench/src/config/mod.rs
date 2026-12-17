@@ -12,6 +12,8 @@ pub mod network;
 pub use network::NetworkConfig;
 pub mod serve;
 pub use serve::ServeConfig;
+pub mod render;
+pub use render::RenderConfig;
 pub mod set_password;
 pub use set_password::SetPasswordConfig;
 pub mod session;

@@ -17,6 +17,7 @@ mod logging;
 mod middleware;
 mod models;
 mod prelude;
+mod render;
 mod response;
 mod routes;
 mod server;
@@ -172,6 +173,7 @@ where
             let root_dir = ensure_root_dir(cli.root_dir.clone().0)?;
             commands::set_password(args, root_dir, out, _err)
         }
+        Commands::Render(args) => commands::render_command(args, out, _err),
     }
 }
 

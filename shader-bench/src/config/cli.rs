@@ -3,7 +3,7 @@ use std::{fmt, io::Write, path::PathBuf, str::FromStr};
 
 use crate::{config::default_root_dir, errors::CliError};
 
-use super::{AcmeDnsRegisterConfig, ServeConfig, SetPasswordConfig};
+use super::{AcmeDnsRegisterConfig, RenderConfig, ServeConfig, SetPasswordConfig};
 use conf::{Conf, Subcommands, anstyle::AnsiColor, completion::Shell};
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,7 @@ impl Cli {
             Commands::Config(_) => Ok(()),
             Commands::Sql(_) => Ok(()),
             Commands::SetPassword(_) => Ok(()),
+            Commands::Render(_) => Ok(()),
         }
     }
 }
@@ -108,6 +109,11 @@ pub enum Commands {
     /// hidden prompt, or from stdin when piped, so it never lands in shell
     /// history.
     SetPassword(SetPasswordConfig),
+
+    /// Render one frame of a shader to a PNG, without a window.
+    ///
+    /// Prints a line of JSON describing the frame, or the compile error.
+    Render(RenderConfig),
 }
 
 pub(crate) fn write_conf_error<W1: Write, W2: Write>(e: &conf::Error, out: &mut W1, err: &mut W2) {
@@ -149,6 +155,7 @@ where
         "completions",
         "sql",
         "set-password",
+        "render",
     ];
 
     let mut it = args.into_iter();

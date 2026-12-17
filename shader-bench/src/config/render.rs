@@ -1,0 +1,37 @@
+use std::path::PathBuf;
+
+use app_macros::app_conf_root;
+use conf::Conf;
+
+// app_macros::app_conf_root hard-codes the app prefix for env vars:
+app_conf_root! {
+    pub struct RenderConfig {
+        /// Fragment shader source file (defines `mainImage`).
+        #[conf(pos, serde(skip))]
+        pub shader: PathBuf,
+
+        /// PNG file to write.
+        #[arg(long, short = 'o')]
+        pub out: PathBuf,
+
+        /// Value of iTime, in seconds.
+        #[arg(long, short = 't')]
+        #[conf(default(0.0f32))]
+        pub time: f32,
+
+        /// Image width in pixels.
+        #[arg(long)]
+        #[conf(default(640u32))]
+        pub width: u32,
+
+        /// Image height in pixels.
+        #[arg(long)]
+        #[conf(default(360u32))]
+        pub height: u32,
+
+        /// DRM node of the GPU to render on, e.g. /dev/dri/renderD128.
+        /// Unset lets Mesa choose.
+        #[arg(long = "render-device", env = "RENDER_DEVICE")]
+        pub render_device: Option<PathBuf>,
+    }
+}

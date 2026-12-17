@@ -11,11 +11,13 @@ pkgs.mkShell {
     openssl
     openssl.dev
     sqlite
+    libglvnd  # libEGL.so.1, loaded at run time by the headless renderer
   ];
 
   shellHook = ''
     export OPENSSL_DIR=${pkgs.openssl.dev}
     export OPENSSL_LIB_DIR=${pkgs.openssl.out}/lib
+    export LD_LIBRARY_PATH=${pkgs.libglvnd}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
     # Ensure a default Rust toolchain is available
     if ! rustup show active-toolchain &>/dev/null; then
