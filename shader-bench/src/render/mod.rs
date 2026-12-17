@@ -353,15 +353,23 @@ unsafe fn compile(gl: &glow::Context, kind: u32, source: &str) -> Result<glow::S
     }
 }
 
-/// Renders one frame. A shader that fails to compile is an outcome, not an
-/// error: Err means the renderer itself could not run.
-pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
+/// What drawing reports besides the frames themselves.
+struct Drawn {
+    renderer: String,
+    compile_ms: f64,
+    draw_ms: f64,
+}
+
+/// Compiles the shader once and draws it at each of `times`, handing every
+/// frame (RGBA, top row first) to `sink`. The inner Err is the compiler's
+/// log for a shader that does not compile.
+fn draw(
+    req: &RenderRequest,
+    times: &mut dyn Iterator<Item = f32>,
+    sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+) -> Result<std::result::Result<Drawn, String>> {
     if req.width == 0 || req.height == 0 || req.width > 4096 || req.height > 4096 {
         bail!("size must be between 1x1 and 4096x4096");
-    }
-    let times: Vec<f32> = if req.times.is_empty() { vec![req.time] } else { req.times.clone() };
-    if times.len() > 16 {
-        bail!("a filmstrip holds at most 16 frames");
     }
     let ctx = GlContext::new(req.device.as_deref(), req.egl_library.as_deref())?;
     let gl = &ctx.gl;
@@ -376,14 +384,14 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
             .map_err(|log| anyhow!("built-in vertex shader failed: {log}"))?;
         let fs = match compile(gl, glow::FRAGMENT_SHADER, &wrap_fragment(&req.source)) {
             Ok(fs) => fs,
-            Err(log) => return Ok(RenderOutcome::ShaderError(log)),
+            Err(log) => return Ok(Err(log)),
         };
         let program = gl.create_program().map_err(|e| anyhow!(e))?;
         gl.attach_shader(program, vs);
         gl.attach_shader(program, fs);
         gl.link_program(program);
         if !gl.get_program_link_status(program) {
-            return Ok(RenderOutcome::ShaderError(gl.get_program_info_log(program)));
+            return Ok(Err(gl.get_program_info_log(program)));
         }
         let compile_ms = compile_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -415,9 +423,8 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
         gl.uniform_4_f32(loc("iMouse").as_ref(), 0.0, 0.0, 0.0, 0.0);
 
         let stride = (req.width * 4) as usize;
-        let mut frames: Vec<Vec<u8>> = Vec::with_capacity(times.len());
         let mut draw_ms = 0.0;
-        for &time in &times {
+        for time in times {
             gl.uniform_1_f32(loc("iTime").as_ref(), time);
             gl.uniform_1_i32(loc("iFrame").as_ref(), (time * 60.0).round() as i32);
             gl.uniform_4_f32(loc("iDate").as_ref(), 2026.0, 0.0, 1.0, time);
@@ -446,9 +453,30 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
             for row in bottom_up.chunks_exact(stride).rev() {
                 rgba.extend_from_slice(row);
             }
-            frames.push(rgba);
+            sink(rgba)?;
         }
 
+        Ok(Ok(Drawn { renderer, compile_ms, draw_ms }))
+    }
+}
+
+/// Renders one frame, or a filmstrip. A shader that fails to compile is an
+/// outcome, not an error: Err means the renderer itself could not run.
+pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
+    let times: Vec<f32> = if req.times.is_empty() { vec![req.time] } else { req.times.clone() };
+    if times.len() > 16 {
+        bail!("a filmstrip holds at most 16 frames");
+    }
+    let mut frames: Vec<Vec<u8>> = Vec::with_capacity(times.len());
+    let drawn = match draw(req, &mut times.iter().copied(), &mut |frame| {
+        frames.push(frame);
+        Ok(())
+    })? {
+        Ok(drawn) => drawn,
+        Err(log) => return Ok(RenderOutcome::ShaderError(log)),
+    };
+    let Drawn { renderer, compile_ms, draw_ms } = drawn;
+    {
         // Stats describe the shader's own pixels, not the sheet's labels.
         let mut stats = measure(&frames.concat());
         stats.time = times[0];
@@ -469,6 +497,34 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
         };
         Ok(RenderOutcome::Frame(Frame { stats, rgba }))
     }
+}
+
+/// Draws `frames` frames at `fps` from iTime 0 and hands each to `sink`,
+/// for encoding. The stats describe the last frame.
+pub fn render_sequence(
+    req: &RenderRequest,
+    fps: u32,
+    frames: u32,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<std::result::Result<FrameStats, String>> {
+    let mut last: Vec<u8> = Vec::new();
+    let mut times = (0..frames).map(|i| i as f32 / fps as f32);
+    let drawn = match draw(req, &mut times, &mut |frame| {
+        sink(&frame)?;
+        last = frame;
+        Ok(())
+    })? {
+        Ok(drawn) => drawn,
+        Err(log) => return Ok(Err(log)),
+    };
+    let mut stats = measure(&last);
+    stats.width = req.width;
+    stats.height = req.height;
+    stats.time = frames.saturating_sub(1) as f32 / fps as f32;
+    stats.renderer = drawn.renderer;
+    stats.compile_ms = drawn.compile_ms;
+    stats.draw_ms = drawn.draw_ms;
+    Ok(Ok(stats))
 }
 
 /// Mean absolute difference of the colour channels of two frames, 0..1.

@@ -24,6 +24,21 @@ app_conf_root! {
         #[arg(long)]
         pub times: Option<String>,
 
+        /// Write an MP4 video of this many seconds, starting at iTime 0, to
+        /// --out instead of a PNG. Needs ffmpeg.
+        #[arg(long = "video-seconds")]
+        pub video_seconds: Option<f32>,
+
+        /// Frames per second of the video.
+        #[arg(long)]
+        #[conf(default(60u32))]
+        pub fps: u32,
+
+        /// The ffmpeg program that encodes the video.
+        #[arg(long, env = "FFMPEG")]
+        #[conf(default("ffmpeg".to_string()))]
+        pub ffmpeg: String,
+
         /// Image width in pixels.
         #[arg(long)]
         #[conf(default(640u32))]

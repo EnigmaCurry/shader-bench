@@ -32,6 +32,11 @@ This is ALPHA software in-development.
    log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
    moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
+ * **Video export**: under the canvas, "Download MP4" renders a chosen
+   number of seconds of the shader shown (H.264, 60 fps, from `iTime` 0).
+   Needs `ffmpeg` on the PATH, or `SHADER_BENCH_FFMPEG` naming it. From the
+   command line: `shader-bench render shader.glsl --out clip.mp4
+   --video-seconds 10`.
  * **Preset prompts** ship in `shader-bench/presets/` and are saved at
    startup. Editing one adds a new version under the same name, so earlier
    runs keep the text they were given.

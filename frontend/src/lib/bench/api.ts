@@ -37,6 +37,25 @@ export async function api<T = any>(path: string, body?: unknown, method?: string
   return json?.data as T;
 }
 
+/** POSTs to /api/bench and returns the response body as a file. */
+export async function apiBlob(path: string, body: unknown): Promise<Blob> {
+  const send = async (refresh: boolean) =>
+    fetch(`/api/bench${path}`, {
+      credentials: "include",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": await csrfToken(refresh) },
+      body: JSON.stringify(body),
+    });
+  let res = await send(false);
+  let failure = res.ok ? null : await res.json().catch(() => null);
+  if (res.status === 401 && String(failure?.error ?? "").startsWith("csrf_")) {
+    res = await send(true);
+    failure = res.ok ? null : await res.json().catch(() => null);
+  }
+  if (!res.ok) throw new Error(failure?.message ?? failure?.error ?? `${res.status} ${res.statusText}`);
+  return res.blob();
+}
+
 export function parseJson(text: string | null | undefined): any {
   if (!text) return null;
   try {

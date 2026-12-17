@@ -11,6 +11,7 @@ pkgs.mkShell {
     openssl
     openssl.dev
     sqlite
+    ffmpeg    # encodes video exports
     libglvnd  # libEGL.so.1, loaded at run time by the headless renderer
   ];
 

@@ -5,6 +5,7 @@
 //! driver crash takes down the child rather than the server.
 
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::process::Command;
@@ -39,9 +40,39 @@ pub async fn render_times(
     width: u32,
     height: u32,
 ) -> Result<Rendered> {
+    let times = times.iter().map(f32::to_string).collect::<Vec<_>>().join(",");
+    run(settings, source, "frame.png", &["--times", &times], width, height, settings.timeout).await
+}
+
+/// How long a video export may take before it is stopped.
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Renders `seconds` of the shader from iTime 0 as an MP4. The bytes come
+/// back in `Rendered::Frame::png`.
+pub async fn render_video(
+    settings: &RenderSettings,
+    source: &str,
+    seconds: f32,
+    fps: u32,
+    width: u32,
+    height: u32,
+) -> Result<Rendered> {
+    let args = ["--video-seconds", &seconds.to_string(), "--fps", &fps.to_string()];
+    run(settings, source, "clip.mp4", &args, width, height, VIDEO_TIMEOUT).await
+}
+
+async fn run(
+    settings: &RenderSettings,
+    source: &str,
+    out_name: &str,
+    mode: &[&str],
+    width: u32,
+    height: u32,
+    timeout: Duration,
+) -> Result<Rendered> {
     let dir = tempfile::tempdir().context("could not create a temp dir for rendering")?;
     let shader_path = dir.path().join("shader.glsl");
-    let png_path = dir.path().join("frame.png");
+    let png_path = dir.path().join(out_name);
     tokio::fs::write(&shader_path, source).await?;
 
     let mut cmd = Command::new(&settings.exe);
@@ -49,8 +80,7 @@ pub async fn render_times(
         .arg(&shader_path)
         .arg("--out")
         .arg(&png_path)
-        .arg("--times")
-        .arg(times.iter().map(f32::to_string).collect::<Vec<_>>().join(","))
+        .args(mode)
         .arg("--width")
         .arg(width.to_string())
         .arg("--height")
@@ -67,14 +97,14 @@ pub async fn render_times(
     }
 
     let child = cmd.spawn().context("could not start the renderer")?;
-    let output = match tokio::time::timeout(settings.timeout, child.wait_with_output()).await {
+    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(output) => output.context("renderer did not run")?,
         // Dropping the future drops the child, which kills it.
         Err(_) => {
             return Ok(Rendered::Failed(format!(
                 "rendering took longer than {} seconds and was stopped; the shader is too slow \
                  (reduce loop counts or ray-march steps)",
-                settings.timeout.as_secs()
+                timeout.as_secs()
             )));
         }
     };

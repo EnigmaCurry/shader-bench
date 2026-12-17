@@ -40,6 +40,7 @@ pub fn router() -> ApiRouter<AppState> {
         .route("/sessions/{id}/stop", post(stop_session))
         .route("/shaders/{id}", get(get_shader))
         .route("/screenshots/{id}", get(get_screenshot))
+        .route("/video", post(export_video))
 }
 
 type ApiResult<T = Value> = Result<ApiJson<T>, AppError>;
@@ -522,6 +523,69 @@ async fn get_screenshot(State(state): State<AppState>, Path(id): Path<String>) -
     }
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct VideoBody {
+    source: String,
+    seconds: f32,
+    #[serde(default = "default_fps")]
+    fps: u32,
+    #[serde(default = "default_video_width")]
+    width: u32,
+    #[serde(default = "default_video_height")]
+    height: u32,
+}
+
+fn default_fps() -> u32 {
+    60
+}
+fn default_video_width() -> u32 {
+    1280
+}
+fn default_video_height() -> u32 {
+    720
+}
+
+/// Why a video request cannot be rendered, if it cannot.
+fn video_problem(body: &VideoBody) -> Option<&'static str> {
+    if body.source.trim().is_empty() {
+        Some("there is no shader to render")
+    } else if !body.seconds.is_finite() || body.seconds < 0.1 || body.seconds > 120.0 {
+        Some("the length must be between 0.1 and 120 seconds")
+    } else if !(1..=60).contains(&body.fps) {
+        Some("the frame rate must be between 1 and 60")
+    } else if body.width < 16 || body.height < 16 || body.width > 1920 || body.height > 1920 {
+        Some("width and height must be between 16 and 1920")
+    } else if body.width % 2 != 0 || body.height % 2 != 0 {
+        Some("width and height must be even numbers")
+    } else {
+        None
+    }
+}
+
+/// Renders some seconds of a shader, starting at iTime 0, as an MP4.
+async fn export_video(State(state): State<AppState>, Json(body): Json<VideoBody>) -> Result<Response, AppError> {
+    let refuse = |msg: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad_request", "message": msg }))).into_response();
+    if let Some(problem) = video_problem(&body) {
+        return Ok(refuse(problem));
+    }
+    let rendered =
+        renderer::render_video(&state.bench.render, &body.source, body.seconds, body.fps, body.width, body.height)
+            .await?;
+    Ok(match rendered {
+        renderer::Rendered::Frame { png: mp4, .. } => (
+            [
+                (header::CONTENT_TYPE, "video/mp4"),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"shader.mp4\""),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            mp4,
+        )
+            .into_response(),
+        renderer::Rendered::ShaderError(log) => refuse(&format!("the shader does not compile:\n{log}")),
+        renderer::Rendered::Failed(why) => refuse(&why),
+    })
+}
+
 fn id_from(segment: &str) -> Option<i64> {
     segment.strip_suffix(".png").unwrap_or(segment).parse().ok()
 }
@@ -542,6 +606,20 @@ mod tests {
             archived: false,
             created_at: String::new(),
         }
+    }
+
+    #[test]
+    fn video_requests_are_checked_before_rendering() {
+        let ok = VideoBody { source: "x".into(), seconds: 10.0, fps: 60, width: 1280, height: 720 };
+        assert_eq!(video_problem(&ok), None);
+        assert!(video_problem(&VideoBody { seconds: 500.0, ..clone(&ok) }).unwrap().contains("seconds"));
+        assert!(video_problem(&VideoBody { width: 641, ..clone(&ok) }).unwrap().contains("even"));
+        assert!(video_problem(&VideoBody { fps: 0, ..clone(&ok) }).unwrap().contains("frame rate"));
+        assert!(video_problem(&VideoBody { source: " ".into(), ..clone(&ok) }).unwrap().contains("no shader"));
+    }
+
+    fn clone(b: &VideoBody) -> VideoBody {
+        VideoBody { source: b.source.clone(), seconds: b.seconds, fps: b.fps, width: b.width, height: b.height }
     }
 
     #[test]

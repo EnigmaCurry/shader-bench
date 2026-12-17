@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import ShaderCanvas from "./ShaderCanvas.svelte";
-  import { api, contextOf, count, duration, parseJson, quantOf, STATUS_LABEL, statusClass } from "./api";
+  import { api, apiBlob, contextOf, count, duration, parseJson, quantOf, STATUS_LABEL, statusClass } from "./api";
 
   let { id, onchange }: { id: number; onchange?: () => void } = $props();
 
@@ -310,6 +310,30 @@
     return call.name ?? "tool";
   }
 
+  // Video export of the shader on the canvas.
+  let videoSeconds = $state(10);
+  let videoSize = $state("1280x720");
+  let videoBusy = $state(false);
+  let videoError = $state("");
+
+  async function exportVideo() {
+    videoError = "";
+    videoBusy = true;
+    try {
+      const [width, height] = videoSize.split("x").map(Number);
+      const blob = await apiBlob("/video", { source: canvasSource, seconds: Number(videoSeconds), fps: 60, width, height });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `shader-${session?.id ?? "x"}-${videoSeconds}s.mp4`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (e) {
+      videoError = String((e as Error).message);
+    } finally {
+      videoBusy = false;
+    }
+  }
+
   // Saved prompts, to fill the message box from.
   let prompts = $state<any[]>([]);
   // The text last filled in from a saved prompt, so picking another one
@@ -586,6 +610,33 @@
         {#if shownShader && !shownShader.compiled}
           <span class="text-red-300">This version does not compile on the renderer.</span>
         {/if}
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <label for="video-seconds">Export video</label>
+        <input
+          id="video-seconds"
+          type="number"
+          min="1"
+          max="120"
+          step="1"
+          bind:value={videoSeconds}
+          class="w-16 rounded border border-input bg-background px-2 py-1 tabular-nums"
+        />
+        <span>seconds at</span>
+        <select bind:value={videoSize} aria-label="Video size" class="rounded border border-input bg-background px-2 py-1">
+          <option value="640x360">640 × 360</option>
+          <option value="1280x720">1280 × 720</option>
+          <option value="1920x1080">1920 × 1080</option>
+        </select>
+        <button
+          class="rounded bg-muted px-2 py-1 hover:bg-muted/70 disabled:opacity-50"
+          disabled={videoBusy || !canvasSource}
+          onclick={exportVideo}
+        >
+          {videoBusy ? "Rendering…" : "Download MP4"}
+        </button>
+        {#if videoError}<span class="whitespace-pre-wrap text-red-300">{videoError}</span>{/if}
       </div>
 
       <textarea
