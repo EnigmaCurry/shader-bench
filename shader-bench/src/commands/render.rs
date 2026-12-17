@@ -19,9 +19,18 @@ pub fn render_command<W1: Write, W2: Write>(
     let source = std::fs::read_to_string(&args.shader).map_err(|e| {
         CliError::RuntimeError(format!("could not read {}: {e}", args.shader.display()))
     })?;
+    let times = match args.times.as_deref() {
+        None => Vec::new(),
+        Some(list) => list
+            .split(',')
+            .map(|t| t.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| CliError::RuntimeError(format!("--times must be numbers separated by commas: {e}")))?,
+    };
     let outcome = render(&RenderRequest {
         source,
         time: args.time,
+        times,
         width: args.width,
         height: args.height,
         device: args.render_device,

@@ -302,6 +302,10 @@
       return `set_shader · ${lines} lines`;
     }
     if (call.name === "screenshot") return `screenshot · iTime ${call.args.time ?? 0} s`;
+    if (call.name === "filmstrip") {
+      if (Array.isArray(call.args.times)) return `filmstrip · iTime ${call.args.times.join(", ")} s`;
+      return `filmstrip · ${call.args.frames ?? 6} frames, iTime ${call.args.start ?? 0} to ${call.args.end ?? "?"} s`;
+    }
     if (call.name === "done") return "done";
     return call.name ?? "tool";
   }

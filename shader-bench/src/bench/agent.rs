@@ -44,7 +44,8 @@ There are no textures, no input channels and no multi-pass buffers: everything i
 
 Tools:
 - set_shader replaces the whole shader source and reports whether it compiled. Always send the complete source, never a fragment or a diff.
-- screenshot renders the current shader at a given iTime and shows you the frame. Use it to check your work, and look at more than one moment when the shader is animated.
+- screenshot renders the current shader at a given iTime and shows you the frame. Use it to check how the picture looks.
+- filmstrip renders several moments (either the exact times you list, or evenly spaced between two times) and shows them side by side in one image, each frame labelled with its time. Use it to check motion: a single frame cannot show which way something moves or whether it moves at all.
 
 The frame must render in a few seconds, so keep loop and ray-march step counts reasonable.";
 
@@ -119,6 +120,22 @@ fn tools(benchmark: bool) -> Value {
                         "time": { "type": "number", "description": "Value of iTime in seconds, 0 or more." }
                     },
                     "required": ["time"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "filmstrip",
+                "description": "Render the current shader at several moments and return them as one image, left to right then top to bottom, each frame labelled with its time. Frames are half the size of a screenshot. Give either 'times' (the exact moments you want) or 'start' and 'end' (evenly spaced moments between them).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "times": { "type": "array", "items": { "type": "number" }, "description": "The exact values of iTime to render, 2 to 8 of them, in the order to show them." },
+                        "start": { "type": "number", "description": "iTime of the first frame, in seconds. Used when 'times' is not given." },
+                        "end": { "type": "number", "description": "iTime of the last frame, in seconds. For a repeating motion, stop one step short of a full period so the last frame is not a copy of the first." },
+                        "frames": { "type": "integer", "description": "How many evenly spaced frames from start to end, 2 to 8. Default 6." }
+                    }
                 }
             }
         }),
@@ -312,7 +329,7 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
             return Ok(Ending::status(if benchmark { "no_done" } else { "idle" }));
         }
 
-        let mut screenshots: Vec<(i64, f64)> = Vec::new();
+        let mut screenshots: Vec<(i64, String)> = Vec::new();
         let mut done: Option<String> = None;
         for call in &calls {
             let tool_started = Instant::now();
@@ -329,7 +346,7 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
                     ok: outcome.ok,
                     result: &outcome.text,
                     shader_id: outcome.shader_id,
-                    screenshot_id: outcome.screenshot.map(|(id, _)| id),
+                    screenshot_id: outcome.screenshot.as_ref().map(|(id, _)| *id),
                     duration_ms,
                 },
             )
@@ -348,7 +365,7 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
                     "name": call.name,
                     "ok": outcome.ok,
                     "shader_id": outcome.shader_id,
-                    "screenshot_id": outcome.screenshot.map(|(id, _)| id),
+                    "screenshot_id": outcome.screenshot.as_ref().map(|(id, _)| *id),
                 }),
             );
             screenshots.extend(outcome.screenshot);
@@ -360,14 +377,10 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
         // Tool results are text only in this API, so the frames themselves
         // go to the model in a message of their own, after all the results.
         if session.vision && !screenshots.is_empty() {
-            let label = screenshots
-                .iter()
-                .map(|(_, t)| format!("iTime = {t} s"))
-                .collect::<Vec<_>>()
-                .join(", then ");
+            let label = screenshots.iter().map(|(_, what)| what.as_str()).collect::<Vec<_>>().join("; then ");
             let mut content = vec![json!({
                 "type": "text",
-                "text": format!("[harness] The frame(s) you asked for, in order: {label}."),
+                "text": format!("[harness] The image(s) you asked for, in order: {label}."),
             })];
             content.extend(screenshots.iter().map(|(id, _)| json!({ "type": "screenshot", "id": id })));
             store::insert_message(&bench.db, session.id, &json!({ "role": "user", "content": content })).await?;
@@ -387,7 +400,8 @@ struct ToolOutcome {
     text: String,
     shader_id: Option<i64>,
     /// Screenshot id and its iTime.
-    screenshot: Option<(i64, f64)>,
+    /// The stored image and what it shows, for the message that carries it.
+    screenshot: Option<(i64, String)>,
     done: Option<String>,
 }
 
@@ -455,7 +469,76 @@ async fn run_tool(
                         ok: true,
                         text: describe_frame(&stats, time, session.vision),
                         shader_id: Some(shader.id),
-                        screenshot: Some((id, time)),
+                        screenshot: Some((id, format!("the frame at iTime = {time} s"))),
+                        done: None,
+                    })
+                }
+                Rendered::ShaderError(log) => Ok(ToolOutcome::failed(format!("The shader did not compile:\n{log}"))),
+                Rendered::Failed(why) => Ok(ToolOutcome::failed(why)),
+            }
+        }
+
+        "filmstrip" => {
+            let number = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+            let ok_time = |t: &f64| t.is_finite() && (0.0..=86400.0).contains(t);
+            let times: Vec<f32> = match &args["times"] {
+                Value::Null => {
+                    let (Some(start), Some(end)) =
+                        (number(&args["start"]).filter(ok_time), number(&args["end"]).filter(ok_time))
+                    else {
+                        return Ok(ToolOutcome::failed(
+                            "Give either 'times' (a list of 2 to 8 numbers of seconds) or 'start' and 'end' (numbers of seconds, 0 or more).",
+                        ));
+                    };
+                    if end <= start {
+                        return Ok(ToolOutcome::failed("'end' must be later than 'start'."));
+                    }
+                    let count = match &args["frames"] {
+                        Value::Null => 6,
+                        v => match number(v) {
+                            Some(n) if (2.0..=8.0).contains(&n) && n.fract() == 0.0 => n as usize,
+                            _ => return Ok(ToolOutcome::failed("'frames' must be a whole number from 2 to 8.")),
+                        },
+                    };
+                    strip_times(start, end, count)
+                }
+                Value::Array(list) => {
+                    let picked: Vec<f32> =
+                        list.iter().filter_map(|v| number(v).filter(ok_time)).map(|t| t as f32).collect();
+                    if picked.len() != list.len() || !(2..=8).contains(&picked.len()) {
+                        return Ok(ToolOutcome::failed("'times' must be a list of 2 to 8 numbers of seconds, 0 or more."));
+                    }
+                    picked
+                }
+                _ => return Ok(ToolOutcome::failed("'times' must be a list of numbers, for example [0, 1.5, 3, 4.5].")),
+            };
+            let (start, count) = (times[0] as f64, times.len());
+            let Some(shader) = store::latest_shader(&bench.db, session.id).await? else {
+                return Ok(ToolOutcome::failed("There is no shader yet. Call set_shader first."));
+            };
+            if !shader.compiled {
+                return Ok(ToolOutcome::failed(
+                    "The current shader does not compile, so there is nothing to render. Fix it with set_shader first.",
+                ));
+            }
+            // Half size, so a strip costs about as much as two screenshots.
+            let (w, h) = ((params.width / 2).max(1), (params.height / 2).max(1));
+            match renderer::render_times(&bench.render, &shader.source, &times, w, h).await? {
+                Rendered::Frame { stats, png } => {
+                    let stats_json = serde_json::to_string(&stats)?;
+                    let id = store::insert_screenshot(&bench.db, session.id, shader.id, start, &stats_json, &png).await?;
+                    let listed = times.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>().join(", ");
+                    Ok(ToolOutcome {
+                        ok: true,
+                        text: describe_strip(&stats, &times, w, h, session.vision),
+                        shader_id: Some(shader.id),
+                        screenshot: Some((
+                            id,
+                            format!(
+                                "a filmstrip of {count} frames at iTime = {listed} s, left to right then top to bottom, \
+                                 each labelled with its time"
+                            ),
+                        )),
                         done: None,
                     })
                 }
@@ -486,7 +569,7 @@ async fn run_tool(
         }
 
         other => Ok(ToolOutcome::failed(format!(
-            "There is no tool named '{other}'. The tools are set_shader, screenshot{}.",
+            "There is no tool named '{other}'. The tools are set_shader, screenshot, filmstrip{}.",
             if benchmark { " and done" } else { "" }
         ))),
     }
@@ -516,6 +599,34 @@ fn describe_frame(stats: &FrameStats, time: f64, vision: bool) -> String {
         text.push_str(" The frame is entirely white.");
     } else if stats.luma_stddev < 0.004 {
         text.push_str(" The frame is one flat colour.");
+    }
+    if vision {
+        text.push_str(" The image follows in the next message.");
+    }
+    text
+}
+
+/// `count` moments evenly spaced from `start` to `end`, both included.
+fn strip_times(start: f64, end: f64, count: usize) -> Vec<f32> {
+    (0..count).map(|i| (start + (end - start) * i as f64 / (count - 1) as f64) as f32).collect()
+}
+
+/// The text half of a filmstrip result. The frame-to-frame differences are
+/// the one thing about motion that can be said in words.
+fn describe_strip(stats: &FrameStats, times: &[f32], w: u32, h: u32, vision: bool) -> String {
+    let listed = times.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>().join(", ");
+    let changes = stats.motion.iter().map(|m| format!("{:.1}%", m * 100.0)).collect::<Vec<_>>().join(", ");
+    let mut text = format!(
+        "Rendered a filmstrip of {} frames, each {w}x{h}, at iTime = {listed} s, in {:.0} ms. \
+         Change from each frame to the next (mean pixel difference): {changes}.",
+        times.len(),
+        stats.draw_ms,
+    );
+    if stats.motion.iter().all(|m| *m < 0.0005) {
+        text.push_str(" Nothing changes between these frames: the shader is not animating over this range.");
+    }
+    if stats.black_fraction > 0.995 {
+        text.push_str(" Every frame is entirely black.");
     }
     if vision {
         text.push_str(" The image follows in the next message.");
@@ -566,7 +677,26 @@ mod tests {
             black_fraction: black,
             white_fraction: white,
             luma_stddev: stddev,
+            times: Vec::new(),
+            motion: Vec::new(),
         }
+    }
+
+    #[test]
+    fn strip_times_are_evenly_spaced_and_include_both_ends() {
+        assert_eq!(strip_times(0.0, 5.0, 6), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(strip_times(1.0, 2.0, 2), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_strip_with_no_motion_is_called_out() {
+        let mut still = stats(0.0, 0.0, 0.2);
+        still.motion = vec![0.0, 0.0];
+        assert!(describe_strip(&still, &[0.0, 1.0, 2.0], 320, 180, true).contains("Nothing changes"));
+        let mut moving = stats(0.0, 0.0, 0.2);
+        moving.motion = vec![0.02, 0.031];
+        let text = describe_strip(&moving, &[0.0, 1.0, 2.0], 320, 180, false);
+        assert!(text.contains("2.0%, 3.1%") && !text.contains("Nothing changes") && !text.contains("image follows"));
     }
 
     #[test]
@@ -597,8 +727,8 @@ mod tests {
                 .map(|t| t["function"]["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(names(false), ["set_shader", "screenshot"]);
-        assert_eq!(names(true), ["set_shader", "screenshot", "done"]);
+        assert_eq!(names(false), ["set_shader", "screenshot", "filmstrip"]);
+        assert_eq!(names(true), ["set_shader", "screenshot", "filmstrip", "done"]);
     }
 
     #[test]

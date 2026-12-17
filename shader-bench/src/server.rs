@@ -245,6 +245,7 @@ async fn init_db(db_url: &str) -> anyhow::Result<SqlitePool> {
     debug!("Loaded database connection pool. DATABASE_URL={db_url}");
     sqlx::migrate!().run(&db.clone()).await?;
     debug!("sqlx migration complete");
+    crate::bench::store::seed_presets(&db).await?;
     Ok(db)
 }
 

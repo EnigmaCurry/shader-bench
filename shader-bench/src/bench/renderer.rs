@@ -27,6 +27,18 @@ pub async fn render(
     width: u32,
     height: u32,
 ) -> Result<Rendered> {
+    render_times(settings, source, &[time], width, height).await
+}
+
+/// Renders one frame, or with several times a filmstrip whose frames are
+/// each `width` x `height`.
+pub async fn render_times(
+    settings: &RenderSettings,
+    source: &str,
+    times: &[f32],
+    width: u32,
+    height: u32,
+) -> Result<Rendered> {
     let dir = tempfile::tempdir().context("could not create a temp dir for rendering")?;
     let shader_path = dir.path().join("shader.glsl");
     let png_path = dir.path().join("frame.png");
@@ -37,8 +49,8 @@ pub async fn render(
         .arg(&shader_path)
         .arg("--out")
         .arg(&png_path)
-        .arg("--time")
-        .arg(time.to_string())
+        .arg("--times")
+        .arg(times.iter().map(f32::to_string).collect::<Vec<_>>().join(","))
         .arg("--width")
         .arg(width.to_string())
         .arg("--height")

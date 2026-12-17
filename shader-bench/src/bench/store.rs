@@ -228,6 +228,21 @@ pub async fn save_prompt(db: &SqlitePool, name: &str, body: &str) -> Result<Prom
         .await
 }
 
+/// Prompts that ship with the program, as (name, text).
+///
+/// They live in `presets/` in the source tree and are saved like any other
+/// prompt at startup. Prompt rows are never edited, so a preset whose text
+/// changed in a new build arrives as a new version under the same name and
+/// earlier runs keep pointing at the text they were given.
+pub const PRESETS: &[(&str, &str)] = &[("Lighthouse", include_str!("../../presets/lighthouse.md"))];
+
+pub async fn seed_presets(db: &SqlitePool) -> Result<()> {
+    for (name, body) in PRESETS {
+        save_prompt(db, name, body.trim()).await?;
+    }
+    Ok(())
+}
+
 // --- sessions ----------------------------------------------------------
 
 pub struct NewSession<'a> {

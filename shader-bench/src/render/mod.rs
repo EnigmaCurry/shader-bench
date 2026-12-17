@@ -64,6 +64,10 @@ pub fn wrap_fragment(source: &str) -> String {
 pub struct RenderRequest {
     pub source: String,
     pub time: f32,
+    /// More than one moment makes a filmstrip: each is drawn at
+    /// `width` x `height` and they are laid out on one labelled sheet.
+    /// Empty means the single frame at `time`.
+    pub times: Vec<f32>,
     pub width: u32,
     pub height: u32,
     /// A DRM node (`/dev/dri/renderD128`, `/dev/dri/card1`, or a symlink to
@@ -102,6 +106,13 @@ pub struct FrameStats {
     pub white_fraction: f32,
     /// Standard deviation of luma, 0..1. Near zero means a flat image.
     pub luma_stddev: f32,
+    /// Filmstrip only: the moment of each frame, in reading order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<f32>,
+    /// Filmstrip only: how much each frame differs from the one before,
+    /// as the mean absolute difference of the colour channels, 0..1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<f32>,
 }
 
 pub struct Frame {
@@ -348,6 +359,10 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
     if req.width == 0 || req.height == 0 || req.width > 4096 || req.height > 4096 {
         bail!("size must be between 1x1 and 4096x4096");
     }
+    let times: Vec<f32> = if req.times.is_empty() { vec![req.time] } else { req.times.clone() };
+    if times.len() > 16 {
+        bail!("a filmstrip holds at most 16 frames");
+    }
     let ctx = GlContext::new(req.device.as_deref(), req.egl_library.as_deref())?;
     let gl = &ctx.gl;
     let (w, h) = (req.width as i32, req.height as i32);
@@ -395,49 +410,157 @@ pub fn render(req: &RenderRequest) -> Result<RenderOutcome> {
 
         let loc = |name: &str| gl.get_uniform_location(program, name);
         gl.uniform_3_f32(loc("iResolution").as_ref(), w as f32, h as f32, 1.0);
-        gl.uniform_1_f32(loc("iTime").as_ref(), req.time);
         gl.uniform_1_f32(loc("iTimeDelta").as_ref(), 1.0 / 60.0);
         gl.uniform_1_f32(loc("iFrameRate").as_ref(), 60.0);
-        gl.uniform_1_i32(loc("iFrame").as_ref(), (req.time * 60.0).round() as i32);
         gl.uniform_4_f32(loc("iMouse").as_ref(), 0.0, 0.0, 0.0, 0.0);
-        gl.uniform_4_f32(loc("iDate").as_ref(), 2026.0, 0.0, 1.0, req.time);
 
-        let draw_start = Instant::now();
-        gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        gl.finish();
-        let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
-
-        let mut bottom_up = vec![0u8; (req.width * req.height * 4) as usize];
-        gl.read_pixels(
-            0,
-            0,
-            w,
-            h,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(Some(&mut bottom_up)),
-        );
-        let err = gl.get_error();
-        if err != glow::NO_ERROR {
-            bail!("OpenGL error 0x{err:04x} while rendering");
-        }
-
-        // GL's first row is the bottom of the image.
         let stride = (req.width * 4) as usize;
-        let mut rgba = Vec::with_capacity(bottom_up.len());
-        for row in bottom_up.chunks_exact(stride).rev() {
-            rgba.extend_from_slice(row);
+        let mut frames: Vec<Vec<u8>> = Vec::with_capacity(times.len());
+        let mut draw_ms = 0.0;
+        for &time in &times {
+            gl.uniform_1_f32(loc("iTime").as_ref(), time);
+            gl.uniform_1_i32(loc("iFrame").as_ref(), (time * 60.0).round() as i32);
+            gl.uniform_4_f32(loc("iDate").as_ref(), 2026.0, 0.0, 1.0, time);
+
+            let draw_start = Instant::now();
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.finish();
+            draw_ms += draw_start.elapsed().as_secs_f64() * 1000.0;
+
+            let mut bottom_up = vec![0u8; (req.width * req.height * 4) as usize];
+            gl.read_pixels(
+                0,
+                0,
+                w,
+                h,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut bottom_up)),
+            );
+            let err = gl.get_error();
+            if err != glow::NO_ERROR {
+                bail!("OpenGL error 0x{err:04x} while rendering");
+            }
+            // GL's first row is the bottom of the image.
+            let mut rgba = Vec::with_capacity(bottom_up.len());
+            for row in bottom_up.chunks_exact(stride).rev() {
+                rgba.extend_from_slice(row);
+            }
+            frames.push(rgba);
         }
 
-        let mut stats = measure(&rgba);
-        stats.width = req.width;
-        stats.height = req.height;
-        stats.time = req.time;
+        // Stats describe the shader's own pixels, not the sheet's labels.
+        let mut stats = measure(&frames.concat());
+        stats.time = times[0];
         stats.renderer = renderer;
         stats.compile_ms = compile_ms;
         stats.draw_ms = draw_ms;
+        let rgba = if frames.len() == 1 {
+            stats.width = req.width;
+            stats.height = req.height;
+            frames.remove(0)
+        } else {
+            stats.motion = frames.windows(2).map(|pair| difference(&pair[0], &pair[1])).collect();
+            stats.times = times.clone();
+            let (sheet, sheet_w, sheet_h) = filmstrip(&frames, &times, req.width, req.height);
+            stats.width = sheet_w;
+            stats.height = sheet_h;
+            sheet
+        };
         Ok(RenderOutcome::Frame(Frame { stats, rgba }))
     }
+}
+
+/// Mean absolute difference of the colour channels of two frames, 0..1.
+fn difference(a: &[u8], b: &[u8]) -> f32 {
+    let mut sum = 0u64;
+    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        for c in 0..3 {
+            sum += pa[c].abs_diff(pb[c]) as u64;
+        }
+    }
+    let n = (a.len() / 4 * 3).max(1) as f64;
+    (sum as f64 / n / 255.0) as f32
+}
+
+/// 3x5 glyphs for the time labels, one row per entry, high bit on the left.
+fn glyph(c: char) -> [u8; 5] {
+    match c {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b001, 0b001],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        's' => [0b011, 0b100, 0b010, 0b001, 0b110],
+        _ => [0; 5],
+    }
+}
+
+const STRIP_GAP: u32 = 4;
+const STRIP_GLYPH_SCALE: u32 = 3;
+const STRIP_LABEL_HEIGHT: u32 = 5 * STRIP_GLYPH_SCALE + 6;
+
+/// How many columns a filmstrip of `n` frames has: one row up to four
+/// frames, two rows beyond that.
+fn strip_columns(n: usize) -> usize {
+    if n <= 4 { n } else { n.div_ceil(2) }
+}
+
+/// Lays frames out left to right, top to bottom, on a dark sheet, each
+/// under a label giving its time. Returns the sheet and its size.
+fn filmstrip(frames: &[Vec<u8>], times: &[f32], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let cols = strip_columns(frames.len()) as u32;
+    let rows = (frames.len() as u32).div_ceil(cols);
+    let sheet_w = cols * w + (cols + 1) * STRIP_GAP;
+    let sheet_h = rows * (STRIP_LABEL_HEIGHT + h) + (rows + 1) * STRIP_GAP;
+    let mut sheet = [24u8, 24, 24, 255].repeat((sheet_w * sheet_h) as usize);
+    fn put(sheet: &mut [u8], sheet_w: u32, x: u32, y: u32, px: [u8; 4]) {
+        let at = ((y * sheet_w + x) * 4) as usize;
+        if x < sheet_w && at + 4 <= sheet.len() {
+            sheet[at..at + 4].copy_from_slice(&px);
+        }
+    }
+
+    for (i, (frame, time)) in frames.iter().zip(times).enumerate() {
+        let (col, row) = (i as u32 % cols, i as u32 / cols);
+        let x0 = STRIP_GAP + col * (w + STRIP_GAP);
+        let y0 = STRIP_GAP + row * (STRIP_LABEL_HEIGHT + h + STRIP_GAP);
+
+        for (n, c) in format!("{time:.2}s").chars().enumerate() {
+            let gx = x0 + 2 + n as u32 * 4 * STRIP_GLYPH_SCALE;
+            for (gy, bits) in glyph(c).iter().enumerate() {
+                for bit in 0..3u32 {
+                    if bits & (0b100 >> bit) == 0 {
+                        continue;
+                    }
+                    for dy in 0..STRIP_GLYPH_SCALE {
+                        for dx in 0..STRIP_GLYPH_SCALE {
+                            put(
+                                &mut sheet,
+                                sheet_w,
+                                gx + bit * STRIP_GLYPH_SCALE + dx,
+                                y0 + 3 + gy as u32 * STRIP_GLYPH_SCALE + dy,
+                                [235, 235, 235, 255],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        for y in 0..h {
+            let from = (y * w * 4) as usize;
+            let to = (((y0 + STRIP_LABEL_HEIGHT + y) * sheet_w + x0) * 4) as usize;
+            sheet[to..to + (w * 4) as usize].copy_from_slice(&frame[from..from + (w * 4) as usize]);
+        }
+    }
+    (sheet, sheet_w, sheet_h)
 }
 
 /// Fills in the stats that come from the pixels alone.
@@ -476,6 +599,8 @@ fn measure(rgba: &[u8]) -> FrameStats {
         black_fraction: (black as f64 / n) as f32,
         white_fraction: (white as f64 / n) as f32,
         luma_stddev: (luma_sq / n - mean_luma * mean_luma).max(0.0).sqrt() as f32,
+        times: Vec::new(),
+        motion: Vec::new(),
     }
 }
 
@@ -513,6 +638,33 @@ mod tests {
         assert_eq!(stats.white_fraction, 0.5);
         assert!((stats.luma_stddev - 0.5).abs() < 1e-3);
         assert!((stats.mean_rgb[0] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_filmstrip_sheet_holds_every_frame_under_a_label() {
+        let red = [200u8, 0, 0, 255].repeat(8 * 4);
+        let blue = [0u8, 0, 200, 255].repeat(8 * 4);
+        let frames = vec![red.clone(), blue.clone(), red.clone(), blue.clone(), red.clone()];
+        let times = [0.0, 1.5, 3.0, 4.5, 6.0];
+        let (sheet, w, h) = filmstrip(&frames, &times, 8, 4);
+        // Five frames: three columns, two rows.
+        assert_eq!(w, 3 * 8 + 4 * STRIP_GAP);
+        assert_eq!(h, 2 * (STRIP_LABEL_HEIGHT + 4) + 3 * STRIP_GAP);
+        assert_eq!(sheet.len(), (w * h * 4) as usize);
+        let at = |x: u32, y: u32| &sheet[((y * w + x) * 4) as usize..][..4];
+        // First pixel of the second frame, and of the fourth (second row).
+        assert_eq!(at(STRIP_GAP + 8 + STRIP_GAP, STRIP_GAP + STRIP_LABEL_HEIGHT), [0, 0, 200, 255]);
+        assert_eq!(at(STRIP_GAP, 2 * STRIP_GAP + 2 * STRIP_LABEL_HEIGHT + 4), [0, 0, 200, 255]);
+        // The label band has lit pixels.
+        assert!((0..8).any(|x| at(STRIP_GAP + x, STRIP_GAP + 3)[0] > 200));
+    }
+
+    #[test]
+    fn difference_is_zero_for_identical_frames_and_one_for_opposites() {
+        let black = [0u8, 0, 0, 255].repeat(16);
+        let white = [255u8, 255, 255, 255].repeat(16);
+        assert_eq!(difference(&black, &black), 0.0);
+        assert_eq!(difference(&black, &white), 1.0);
     }
 
     #[test]

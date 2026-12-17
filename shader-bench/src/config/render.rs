@@ -19,6 +19,11 @@ app_conf_root! {
         #[conf(default(0.0f32))]
         pub time: f32,
 
+        /// Several values of iTime, comma separated: draws a filmstrip of
+        /// those moments on one sheet, each frame at the given size.
+        #[arg(long)]
+        pub times: Option<String>,
+
         /// Image width in pixels.
         #[arg(long)]
         #[conf(default(640u32))]

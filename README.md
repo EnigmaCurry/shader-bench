@@ -29,8 +29,12 @@ This is ALPHA software in-development.
    message can be saved as a benchmark prompt.
  * **Benchmark runs** (`/runs`): queue N runs of a saved prompt against a
    model. The model has three tools: `set_shader` (returns the compile
-   log), `screenshot` (renders at a chosen `iTime`) and `done`. Runs go
+   log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
+   moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
+ * **Preset prompts** ship in `shader-bench/presets/` and are saved at
+   startup. Editing one adds a new version under the same name, so earlier
+   runs keep the text they were given.
  * **Screenshots** are rendered without a window through EGL, by running
    `shader-bench render` as a child process with a timeout. A model with
    vision receives the image; every model receives frame statistics
