@@ -475,7 +475,9 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
             store::insert_message(
                 &bench.db,
                 session.id,
-                &json!({ "role": "tool", "tool_call_id": call.id, "content": outcome.text }),
+                // `harness_call` ties the result to its recorded call for
+                // the interface; it is removed before anything is sent.
+                &json!({ "role": "tool", "tool_call_id": call.id, "content": outcome.text, "harness_call": tool_call_id }),
             )
             .await?;
             bench.emit(
@@ -930,13 +932,17 @@ async fn build_messages(bench: &Bench, session: &Session) -> Result<Vec<Value>> 
         let mut body: Value = serde_json::from_str(&row.body)
             .map_err(|e| anyhow!("message {} is not valid JSON: {e}", row.id))?;
         repair_tool_calls(&mut body);
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("harness_call");
+        }
         if let Some(parts) = body["content"].as_array_mut() {
             for part in parts.iter_mut() {
                 if part["type"] == "screenshot" {
                     let id = part["id"].as_i64().unwrap_or(0);
-                    let png = store::screenshot_png(&bench.db, id)
+                    // Only this session's own screenshots can be sent.
+                    let png = store::session_screenshot_png(&bench.db, session.id, id)
                         .await?
-                        .ok_or_else(|| anyhow!("screenshot {id} is missing"))?;
+                        .ok_or_else(|| anyhow!("screenshot {id} is not one of session {}'s", session.id))?;
                     let encoded = base64::engine::general_purpose::STANDARD.encode(png);
                     *part = json!({
                         "type": "image_url",

@@ -557,6 +557,15 @@ pub async fn screenshot_png(db: &SqlitePool, id: i64) -> Result<Option<Vec<u8>>>
     sqlx::query_scalar("SELECT png FROM screenshot WHERE id = ?1").bind(id).fetch_optional(db).await
 }
 
+/// A screenshot's image, only if it was taken in this session.
+pub async fn session_screenshot_png(db: &SqlitePool, session_id: i64, id: i64) -> Result<Option<Vec<u8>>> {
+    sqlx::query_scalar("SELECT png FROM screenshot WHERE id = ?1 AND session_id = ?2")
+        .bind(id)
+        .bind(session_id)
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn list_screenshots(db: &SqlitePool, session_id: i64) -> Result<Vec<ScreenshotMeta>> {
     sqlx::query_as(
         "SELECT id, shader_id, time, stats, created_at FROM screenshot WHERE session_id = ?1 ORDER BY id",

@@ -65,6 +65,9 @@
   const rows = $derived.by(() => {
     if (!detail) return [];
     const out: any[] = [];
+    // A tool result names its recorded call. Results stored before that
+    // was recorded are matched by position, both being in call order.
+    const callById = new Map<number, any>(detail.tool_calls.map((c: any) => [c.id, c]));
     let toolIndex = 0;
     for (const m of detail.messages) {
       const body = m.body ?? {};
@@ -94,15 +97,21 @@
           })),
         });
       } else if (body.role === "tool") {
-        out.push({ kind: "tool", id: m.id, text: body.content, call: detail.tool_calls[toolIndex++] });
+        const byPosition = detail.tool_calls[toolIndex++];
+        out.push({ kind: "tool", id: m.id, text: body.content, call: body.harness_call != null ? callById.get(body.harness_call) : byPosition });
       }
     }
     return out;
   });
 
   async function load() {
+    // The session this answer is for. If another one is selected before
+    // it arrives, the answer belongs to a session no longer on show and
+    // must not be drawn.
+    const wanted = id;
     try {
-      const fresh = await api(`/sessions/${id}`);
+      const fresh = await api(`/sessions/${wanted}`);
+      if (wanted !== id || fresh?.session?.id !== id) return;
       const firstLoad = !detail;
       detail = fresh;
       loadError = "";
@@ -130,7 +139,7 @@
         };
       }
     } catch (e) {
-      loadError = String((e as Error).message);
+      if (wanted === id) loadError = String((e as Error).message);
     }
   }
 
@@ -202,6 +211,14 @@
     pinnedShaderId = null;
     editorText = editorBase = canvasSource = "";
     liveReasoning = liveContent = draft = actionError = "";
+    draftImages = [];
+    filled = "";
+    promptRow = null;
+    promptNotice = videoError = loadError = "";
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
     liveTools = [];
     live = { tokens: 0, requestStart: 0, firstToken: 0, lastToken: 0, turnStart: 0 };
     load().then(scrollDown);
