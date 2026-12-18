@@ -394,9 +394,13 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
     let count = if benchmark { body.count.clamp(1, 50) } else { 1 };
 
     let info = llm::server_info(&state.bench.http, &endpoint.base_url, endpoint.api_key.as_deref()).await;
-    if benchmark && info["models"].is_null() {
+    // Not every OpenAI-compatible API lists its models. With a model named
+    // there is something to try; without one there is nothing to go on.
+    let named = !endpoint.model.trim().is_empty() || body.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+    if benchmark && info["models"].is_null() && !named {
         return bad_request(format!(
-            "{} did not answer GET /models: it is unreachable or rejected the API key. Nothing was queued.",
+            "{} did not answer GET /models: it is unreachable or rejected the API key, and no model is set for \
+             this server. Nothing was queued.",
             endpoint.base_url
         ));
     }

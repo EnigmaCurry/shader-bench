@@ -60,7 +60,8 @@
       const models: any[] = info?.models?.data ?? [];
       if (!info?.models) {
         detected = { state: "down", models: [] };
-        model = null;
+        // Fall back to the model saved with the server, if there is one.
+        model = endpoints.find((e) => e.id === id)?.model || null;
         return;
       }
       detected = { state: "ok", models, vision: info?.props?.modalities?.vision };
@@ -132,9 +133,16 @@
   {#if detected?.state === "checking"}
     <p class="text-xs text-muted-foreground">Asking the server what it is running…</p>
   {:else if detected?.state === "down"}
-    <p class="text-xs text-red-300">
-      No answer from {current?.base_url}: it is unreachable or rejected the API key.
-    </p>
+    {#if current?.model}
+      <p class="text-xs text-amber-300">
+        {current.base_url} did not list its models (some APIs do not, or it is unreachable). Runs will ask for
+        <span class="text-foreground">{current.model}</span>.
+      </p>
+    {:else}
+      <p class="text-xs text-red-300">
+        No answer from {current?.base_url}: it is unreachable or rejected the API key.
+      </p>
+    {/if}
   {:else if detected?.state === "ok"}
     {#if detected.models.length > 1}
       <div class="flex flex-wrap items-center gap-2">
