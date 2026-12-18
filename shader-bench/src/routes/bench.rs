@@ -128,6 +128,9 @@ struct EndpointBody {
     /// `chat` (the default) or `responses`.
     #[serde(default = "chat_api")]
     api: String,
+    /// When updating: forget the stored key instead of keeping it.
+    #[serde(default)]
+    clear_api_key: bool,
 }
 
 fn chat_api() -> String {
@@ -160,6 +163,7 @@ impl EndpointBody {
             vision: self.vision,
             notes: &self.notes,
             api: &self.api,
+            clear_api_key: self.clear_api_key,
         }
     }
 }
@@ -213,6 +217,9 @@ async fn probe_endpoint(State(state): State<AppState>, Path(id): Path<i64>) -> A
 struct ProbeBody {
     base_url: String,
     api_key: Option<String>,
+    /// A saved server being edited: its stored key is used when none is
+    /// typed, since the form never shows the key.
+    endpoint_id: Option<i64>,
 }
 
 /// Asks a server that has not been saved yet what it offers, so its models
@@ -222,7 +229,13 @@ async fn probe_unsaved(State(state): State<AppState>, Json(body): Json<ProbeBody
     if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
         return bad_request("base_url must start with http:// or https://");
     }
-    Ok(json_ok(llm::server_info(&state.bench.http, base_url, body.api_key.as_deref().map(str::trim)).await))
+    let typed = body.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    let stored = match (typed, body.endpoint_id) {
+        (None, Some(id)) => store::get_endpoint(&state.db, id).await?.and_then(|e| e.api_key),
+        _ => None,
+    };
+    let key = typed.or(stored.as_deref());
+    Ok(json_ok(llm::server_info(&state.bench.http, base_url, key).await))
 }
 
 // --- prompts -----------------------------------------------------------

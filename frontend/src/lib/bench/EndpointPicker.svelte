@@ -12,7 +12,11 @@
   let endpoints = $state<any[]>([]);
   let adding = $state(false);
   let error = $state("");
-  let form = $state({ name: "", base_url: "", api_key: "", model: "", vision: true, api: "chat" });
+  const blank = () => ({ name: "", base_url: "", api_key: "", model: "", vision: true, api: "chat", clear_api_key: false });
+  let form = $state(blank());
+  // The saved server the form is changing, or null while adding one.
+  let editing = $state<number | null>(null);
+  const edited = $derived(endpoints.find((e) => e.id === editing));
   // The models the server being added offers, once asked.
   let offered = $state<string[] | null>(null);
   let listing = $state(false);
@@ -23,7 +27,12 @@
     if (!form.base_url.trim()) return void (listError = "Enter the base URL first.");
     listing = true;
     try {
-      const info = await api("/probe", { base_url: form.base_url, api_key: form.api_key });
+      // While editing, an empty key field means the stored key.
+      const info = await api("/probe", {
+        base_url: form.base_url,
+        api_key: form.api_key,
+        endpoint_id: form.clear_api_key ? null : editing,
+      });
       if (!info?.models) {
         offered = null;
         listError = "No answer: the server is unreachable, the URL is wrong, or it rejected the API key.";
@@ -82,16 +91,48 @@
     else detected = null;
   });
 
-  async function add() {
+  function closeForm() {
+    form = blank();
+    offered = null;
+    listError = error = "";
+    adding = false;
+    editing = null;
+  }
+
+  function startAdd() {
+    closeForm();
+    adding = true;
+  }
+
+  function startEdit() {
+    if (!current) return;
+    closeForm();
+    form = { ...blank(), name: current.name, base_url: current.base_url, model: current.model ?? "", vision: !!current.vision, api: current.api ?? "chat" };
+    editing = current.id;
+    adding = true;
+  }
+
+  async function save() {
     error = "";
     try {
-      const created = await api("/endpoints", form);
-      form = { name: "", base_url: "", api_key: "", model: "", vision: true, api: "chat" };
-      offered = null;
-      listError = "";
-      adding = false;
-      await load();
-      value = created.id;
+      if (editing != null) {
+        const id = editing;
+        // Notes are not in the form; send them back unchanged.
+        await api(`/endpoints/${id}`, { ...form, notes: edited?.notes ?? "" });
+        closeForm();
+        await load();
+        // Same server selected, so ask again by hand, and let its stored
+        // model replace the earlier choice.
+        if (value === id) {
+          model = null;
+          detect(id);
+        }
+      } else {
+        const created = await api("/endpoints", form);
+        closeForm();
+        await load();
+        value = created.id;
+      }
     } catch (e) {
       error = String((e as Error).message);
     }
@@ -122,10 +163,15 @@
     {#if value != null}
       <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={() => detect(value!)}>Refresh</button>
     {/if}
-    <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={() => (adding = !adding)}>
-      {adding ? "Cancel" : "Add server"}
-    </button>
-    {#if value != null}
+    {#if adding}
+      <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={closeForm}>Cancel</button>
+    {:else}
+      {#if value != null}
+        <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={startEdit}>Edit</button>
+      {/if}
+      <button class="rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70" onclick={startAdd}>Add server</button>
+    {/if}
+    {#if value != null && !adding}
       <button class="rounded px-2 py-1 text-xs text-muted-foreground hover:text-red-300" onclick={remove}>Remove</button>
     {/if}
   </div>
@@ -172,9 +218,14 @@
       class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3"
       onsubmit={(e) => {
         e.preventDefault();
-        add();
+        save();
       }}
     >
+      {#if edited}
+        <p class="text-xs text-muted-foreground">
+          Editing <span class="text-foreground">{edited.name}</span>. Sessions already run keep the details they ran with.
+        </p>
+      {/if}
       <label class="space-y-1">
         <span class="text-xs text-muted-foreground">Name for this server</span>
         <input bind:value={form.name} required placeholder="workstation llama.cpp" class="w-full rounded border border-input bg-background px-2 py-1" />
@@ -184,9 +235,24 @@
         <input bind:value={form.base_url} required placeholder="http://127.0.0.1:8080/v1" class="w-full rounded border border-input bg-background px-2 py-1" />
       </label>
       <label class="space-y-1">
-        <span class="text-xs text-muted-foreground">API key (optional)</span>
-        <input bind:value={form.api_key} type="password" autocomplete="off" class="w-full rounded border border-input bg-background px-2 py-1" />
+        <span class="text-xs text-muted-foreground">
+          {#if edited?.has_api_key}API key. One is stored; leave empty to keep it.{:else}API key (optional){/if}
+        </span>
+        <input
+          bind:value={form.api_key}
+          type="password"
+          autocomplete="off"
+          disabled={form.clear_api_key}
+          placeholder={edited?.has_api_key && !form.clear_api_key ? "stored key kept" : ""}
+          class="w-full rounded border border-input bg-background px-2 py-1 disabled:opacity-50"
+        />
       </label>
+      {#if edited?.has_api_key}
+        <label class="flex items-center gap-2 text-xs">
+          <input type="checkbox" bind:checked={form.clear_api_key} onchange={() => form.clear_api_key && (form.api_key = "")} />
+          <span>Remove the stored key</span>
+        </label>
+      {/if}
       <div class="space-y-1">
         <label for="new-model" class="text-xs text-muted-foreground">
           Model. Leave empty for a server that runs one model (llama.cpp); choose one for a gateway or cloud API.
@@ -223,7 +289,7 @@
         <span>Send screenshots as images. Only used when the server cannot say whether it accepts images; llama.cpp reports it.</span>
       </label>
       <div class="flex items-center gap-2">
-        <button class="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground">Add</button>
+        <button class="rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground">{editing != null ? "Save" : "Add"}</button>
         {#if error}<span class="text-xs text-red-300">{error}</span>{/if}
       </div>
     </form>

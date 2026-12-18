@@ -169,6 +169,8 @@ pub struct EndpointInput<'a> {
     pub vision: bool,
     pub notes: &'a str,
     pub api: &'a str,
+    /// On update: forget the stored key.
+    pub clear_api_key: bool,
 }
 
 pub async fn insert_endpoint(db: &SqlitePool, e: EndpointInput<'_>) -> Result<Endpoint> {
@@ -189,7 +191,8 @@ pub async fn insert_endpoint(db: &SqlitePool, e: EndpointInput<'_>) -> Result<En
 
 pub async fn update_endpoint(db: &SqlitePool, id: i64, e: EndpointInput<'_>) -> Result<Option<Endpoint>> {
     sqlx::query_as(
-        "UPDATE endpoint SET name = ?2, base_url = ?3, api_key = COALESCE(?4, api_key),
+        "UPDATE endpoint SET name = ?2, base_url = ?3,
+                api_key = CASE WHEN ?9 THEN NULL ELSE COALESCE(?4, api_key) END,
                 model = ?5, vision = ?6, notes = ?7, api = ?8
          WHERE id = ?1 RETURNING *",
     )
@@ -201,6 +204,7 @@ pub async fn update_endpoint(db: &SqlitePool, id: i64, e: EndpointInput<'_>) -> 
     .bind(e.vision)
     .bind(e.notes)
     .bind(e.api)
+    .bind(e.clear_api_key)
     .fetch_optional(db)
     .await
 }
