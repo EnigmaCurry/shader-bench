@@ -21,6 +21,8 @@ pub struct Endpoint {
     pub notes: String,
     pub archived: bool,
     pub created_at: String,
+    /// `chat` or `responses`: which API the server is spoken to with.
+    pub api: String,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -166,12 +168,13 @@ pub struct EndpointInput<'a> {
     pub model: &'a str,
     pub vision: bool,
     pub notes: &'a str,
+    pub api: &'a str,
 }
 
 pub async fn insert_endpoint(db: &SqlitePool, e: EndpointInput<'_>) -> Result<Endpoint> {
     sqlx::query_as(
-        "INSERT INTO endpoint (name, base_url, api_key, model, vision, notes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING *",
+        "INSERT INTO endpoint (name, base_url, api_key, model, vision, notes, api)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING *",
     )
     .bind(e.name)
     .bind(e.base_url)
@@ -179,6 +182,7 @@ pub async fn insert_endpoint(db: &SqlitePool, e: EndpointInput<'_>) -> Result<En
     .bind(e.model)
     .bind(e.vision)
     .bind(e.notes)
+    .bind(e.api)
     .fetch_one(db)
     .await
 }
@@ -186,7 +190,7 @@ pub async fn insert_endpoint(db: &SqlitePool, e: EndpointInput<'_>) -> Result<En
 pub async fn update_endpoint(db: &SqlitePool, id: i64, e: EndpointInput<'_>) -> Result<Option<Endpoint>> {
     sqlx::query_as(
         "UPDATE endpoint SET name = ?2, base_url = ?3, api_key = COALESCE(?4, api_key),
-                model = ?5, vision = ?6, notes = ?7
+                model = ?5, vision = ?6, notes = ?7, api = ?8
          WHERE id = ?1 RETURNING *",
     )
     .bind(id)
@@ -196,6 +200,7 @@ pub async fn update_endpoint(db: &SqlitePool, id: i64, e: EndpointInput<'_>) -> 
     .bind(e.model)
     .bind(e.vision)
     .bind(e.notes)
+    .bind(e.api)
     .fetch_optional(db)
     .await
 }

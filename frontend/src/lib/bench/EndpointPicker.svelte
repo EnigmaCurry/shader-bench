@@ -12,7 +12,7 @@
   let endpoints = $state<any[]>([]);
   let adding = $state(false);
   let error = $state("");
-  let form = $state({ name: "", base_url: "", api_key: "", model: "", vision: true });
+  let form = $state({ name: "", base_url: "", api_key: "", model: "", vision: true, api: "chat" });
   // The models the server being added offers, once asked.
   let offered = $state<string[] | null>(null);
   let listing = $state(false);
@@ -86,7 +86,7 @@
     error = "";
     try {
       const created = await api("/endpoints", form);
-      form = { name: "", base_url: "", api_key: "", model: "", vision: true };
+      form = { name: "", base_url: "", api_key: "", model: "", vision: true, api: "chat" };
       offered = null;
       listError = "";
       adding = false;
@@ -156,6 +156,7 @@
     {/if}
     <p class="text-xs text-muted-foreground">
       <span class="text-foreground">Running: {chosen ? describe(chosen) : "no models listed"}</span>
+      {#if current?.api === "responses"}· Responses API{/if}
       {#if detected.vision === true}
         · sees screenshots
       {:else if detected.vision === false}
@@ -210,6 +211,13 @@
         </datalist>
         {#if listError}<p class="text-xs text-red-300">{listError}</p>{/if}
       </div>
+      <label class="space-y-1">
+        <span class="text-xs text-muted-foreground">API</span>
+        <select bind:value={form.api} class="w-full rounded border border-input bg-background px-2 py-1">
+          <option value="chat">Chat completions (llama.cpp, gateways, most servers)</option>
+          <option value="responses">Responses (OpenAI reasoning models with tools)</option>
+        </select>
+      </label>
       <label class="flex items-start gap-2 text-xs">
         <input type="checkbox" bind:checked={form.vision} class="mt-0.5" />
         <span>Send screenshots as images. Only used when the server cannot say whether it accepts images; llama.cpp reports it.</span>

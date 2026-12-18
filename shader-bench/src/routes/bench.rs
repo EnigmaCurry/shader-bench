@@ -125,6 +125,13 @@ struct EndpointBody {
     vision: bool,
     #[serde(default)]
     notes: String,
+    /// `chat` (the default) or `responses`.
+    #[serde(default = "chat_api")]
+    api: String,
+}
+
+fn chat_api() -> String {
+    "chat".to_string()
 }
 
 fn yes() -> bool {
@@ -137,6 +144,8 @@ impl EndpointBody {
             Some("name is required")
         } else if !(self.base_url.starts_with("http://") || self.base_url.starts_with("https://")) {
             Some("base_url must start with http:// or https://")
+        } else if !matches!(self.api.as_str(), "chat" | "responses") {
+            Some("api must be 'chat' or 'responses'")
         } else {
             None
         }
@@ -150,6 +159,7 @@ impl EndpointBody {
             model: self.model.trim(),
             vision: self.vision,
             notes: &self.notes,
+            api: &self.api,
         }
     }
 }
@@ -387,7 +397,9 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
     if benchmark && prompt.is_none() {
         return bad_request("a benchmark run needs prompt_id");
     }
-    let params = body.params.unwrap_or_default();
+    let mut params = body.params.unwrap_or_default();
+    // How the server is spoken to belongs to the server, not the request.
+    params.api = endpoint.api.clone();
     if params.max_steps == 0 || params.width == 0 || params.height == 0 || params.width > 4096 || params.height > 4096 {
         return bad_request("max_steps must be at least 1 and the size between 1 and 4096");
     }
@@ -730,6 +742,7 @@ mod tests {
             notes: String::new(),
             archived: false,
             created_at: String::new(),
+            api: "chat".into(),
         }
     }
 

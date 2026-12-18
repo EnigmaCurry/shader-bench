@@ -32,6 +32,10 @@ This is ALPHA software in-development.
    log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
    moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
+ * **Cloud models**: a server entry chooses its API. "Chat completions"
+   covers llama.cpp, gateways and most cloud endpoints, including
+   Anthropic's OpenAI-compatible one. "Responses" is OpenAI's
+   `/v1/responses`, which its reasoning models need in order to use tools.
  * **Edit tool**: a per-run switch offers the model `edit_shader`, which
    replaces exact pieces of the shader text instead of writing all of it
    again. Runs with and without it are compared separately, with the

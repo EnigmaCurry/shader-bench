@@ -75,6 +75,9 @@ pub struct Params {
     /// Sent as `reasoning_effort` when set; None leaves the server's
     /// default. Some cloud models refuse tools unless this is "none".
     pub reasoning_effort: Option<String>,
+    /// `chat` or `responses`: the API of the session's server, copied
+    /// from it when the session starts.
+    pub api: String,
 }
 
 impl Default for Params {
@@ -89,6 +92,7 @@ impl Default for Params {
             height: 360,
             edit_tool: false,
             reasoning_effort: None,
+            api: "chat".to_string(),
         }
     }
 }
@@ -328,29 +332,52 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
             return Ok(Ending::status("timeout"));
         };
 
-        let mut body = json!({
-            "model": session.model,
-            "messages": build_messages(bench, session).await?,
-            "tools": tools(benchmark, params.edit_tool),
-        });
-        if let Some(effort) = params.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-            body["reasoning_effort"] = json!(effort);
-        }
+        let responses_api = params.api == "responses";
+        let effort = params.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty());
+        let messages = build_messages(bench, session).await?;
+        let tools = tools(benchmark, params.edit_tool);
+        let mut body = if responses_api {
+            let (instructions, input) = responses_input(&messages);
+            let mut body = json!({
+                "model": session.model,
+                "instructions": instructions,
+                "input": input,
+                "tools": responses_tools(&tools),
+                // Nothing is kept on the server: the whole conversation is
+                // sent each time, reasoning included (encrypted).
+                "store": false,
+                "include": ["reasoning.encrypted_content"],
+                "reasoning": { "summary": "auto" },
+            });
+            if let Some(effort) = effort {
+                body["reasoning"]["effort"] = json!(effort);
+            }
+            if let Some(n) = params.max_tokens {
+                body["max_output_tokens"] = json!(n);
+            }
+            body
+        } else {
+            let mut body = json!({ "model": session.model, "messages": chat_messages(messages), "tools": tools });
+            if let Some(effort) = effort {
+                body["reasoning_effort"] = json!(effort);
+            }
+            if let Some(n) = params.max_tokens {
+                body["max_tokens"] = json!(n);
+            }
+            body
+        };
         if let Some(t) = params.temperature {
             body["temperature"] = json!(t);
         }
         if let Some(p) = params.top_p {
             body["top_p"] = json!(p);
         }
-        if let Some(n) = params.max_tokens {
-            body["max_tokens"] = json!(n);
-        }
 
         let request_id = store::insert_request(&bench.db, session.id).await?;
         bench.live_request_started(session.id);
         bench.emit(session.id, "request", json!({ "id": request_id, "state": "started" }));
         let request_started = Instant::now();
-        let chat = llm::chat_stream(&bench.http, &session.base_url, api_key.as_deref(), body, |delta| {
+        let on_delta = |delta: Delta<'_>| {
             bench.live_chunk(session.id);
             let data = match delta {
                 Delta::Content(text) => json!({ "request_id": request_id, "content": text }),
@@ -361,7 +388,14 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
                 }),
             };
             bench.emit(session.id, "delta", data);
-        });
+        };
+        let chat = async {
+            if responses_api {
+                llm::responses_stream(&bench.http, &session.base_url, api_key.as_deref(), body, on_delta).await
+            } else {
+                llm::chat_stream(&bench.http, &session.base_url, api_key.as_deref(), body, on_delta).await
+            }
+        };
         let result = match tokio::time::timeout(remaining, chat).await {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => {
@@ -400,6 +434,9 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
                     "function": { "name": c.name, "arguments": c.arguments },
                 }))
                 .collect();
+        }
+        if !result.response_items.is_empty() {
+            assistant["response_items"] = json!(result.response_items);
         }
         store::insert_message(&bench.db, session.id, &assistant).await?;
         bench.emit(session.id, "message", json!({ "role": "assistant", "request_id": request_id }));
@@ -739,6 +776,105 @@ fn describe_frame(stats: &FrameStats, time: f64, vision: bool) -> String {
     text
 }
 
+/// The conversation for a chat-completions server: as stored, without the
+/// Responses API's own record of each answer.
+fn chat_messages(mut messages: Vec<Value>) -> Vec<Value> {
+    for message in &mut messages {
+        if let Some(fields) = message.as_object_mut() {
+            fields.remove("response_items");
+        }
+    }
+    messages
+}
+
+fn valid_arguments(arguments: &Value) -> bool {
+    arguments.as_str().is_some_and(|a| serde_json::from_str::<Value>(a).is_ok_and(|v| v.is_object()))
+}
+
+/// The conversation in the Responses API's shape: the instructions, and
+/// the list of input items.
+///
+/// An answer that came from the Responses API is replayed as the exact
+/// items the server sent, which is how a reasoning model keeps its
+/// reasoning between tool calls. Anything else is translated.
+fn responses_input(messages: &[Value]) -> (String, Vec<Value>) {
+    let mut instructions: Vec<&str> = Vec::new();
+    let mut input: Vec<Value> = Vec::new();
+    for message in messages {
+        match message["role"].as_str().unwrap_or("") {
+            "system" => instructions.extend(message["content"].as_str()),
+            "user" => {
+                let content = match message["content"].as_array() {
+                    None => message["content"].clone(),
+                    Some(parts) => parts
+                        .iter()
+                        .map(|part| {
+                            if part["type"] == "image_url" {
+                                json!({ "type": "input_image", "image_url": part["image_url"]["url"] })
+                            } else {
+                                json!({ "type": "input_text", "text": part["text"] })
+                            }
+                        })
+                        .collect(),
+                };
+                input.push(json!({ "role": "user", "content": content }));
+            }
+            "assistant" => {
+                if let Some(items) = message["response_items"].as_array() {
+                    for item in items {
+                        let mut item = item.clone();
+                        // A call the model did not finish, see repair_tool_calls.
+                        if item["type"] == "function_call" && !valid_arguments(&item["arguments"]) {
+                            item["arguments"] = json!("{}");
+                        }
+                        input.push(item);
+                    }
+                    continue;
+                }
+                if let Some(text) = message["content"].as_str().filter(|t| !t.is_empty()) {
+                    input.push(json!({ "role": "assistant", "content": text }));
+                }
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": call["id"],
+                        "name": call["function"]["name"],
+                        "arguments": call["function"]["arguments"],
+                    }));
+                }
+            }
+            "tool" => input.push(json!({
+                "type": "function_call_output",
+                "call_id": message["tool_call_id"],
+                "output": message["content"],
+            })),
+            _ => {}
+        }
+    }
+    (instructions.join("\n\n"), input)
+}
+
+/// The tool list in the Responses API's shape: the function's fields at
+/// the top level. Strict mode is declined, since it demands every
+/// property be required and these schemas have optional ones.
+fn responses_tools(tools: &Value) -> Value {
+    tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|tool| {
+            let function = &tool["function"];
+            json!({
+                "type": "function",
+                "name": function["name"],
+                "description": function["description"],
+                "parameters": function["parameters"],
+                "strict": false,
+            })
+        })
+        .collect()
+}
+
 /// Replaces tool-call arguments that are not valid JSON with `{}`.
 ///
 /// A model sometimes stops part-way through a call. The record keeps what
@@ -752,8 +888,7 @@ fn repair_tool_calls(message: &mut Value) {
     };
     for call in calls {
         let arguments = &mut call["function"]["arguments"];
-        let valid = arguments.as_str().is_some_and(|a| serde_json::from_str::<Value>(a).is_ok_and(|v| v.is_object()));
-        if !valid {
+        if !valid_arguments(arguments) {
             *arguments = json!("{}");
         }
     }
@@ -919,6 +1054,54 @@ mod tests {
         let args: Vec<&str> =
             message["tool_calls"].as_array().unwrap().iter().map(|c| c["function"]["arguments"].as_str().unwrap()).collect();
         assert_eq!(args, ["{}", "{\"time\":1.5}", "{}"]);
+    }
+
+    #[test]
+    fn a_conversation_is_translated_for_the_responses_api() {
+        let messages = vec![
+            json!({ "role": "system", "content": "Write shaders." }),
+            json!({ "role": "user", "content": [
+                { "type": "text", "text": "like this" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+            ] }),
+            // An answer recorded by the Responses API: replayed as it came.
+            json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "call_1", "function": { "name": "set_shader", "arguments": "{}" } }],
+                "response_items": [
+                    { "type": "reasoning", "id": "rs_1", "encrypted_content": "abc", "summary": [] },
+                    { "type": "function_call", "call_id": "call_1", "name": "set_shader", "arguments": "{\"source\":\"cut" },
+                ] }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "cut off" }),
+            // An answer from a chat server: translated.
+            json!({ "role": "assistant", "content": "Trying again.", "tool_calls": [{ "id": "call_2", "function": { "name": "screenshot", "arguments": "{\"time\":1}" } }] }),
+            json!({ "role": "tool", "tool_call_id": "call_2", "content": "Rendered." }),
+        ];
+        let (instructions, input) = responses_input(&messages);
+        assert_eq!(instructions, "Write shaders.");
+        assert_eq!(input[0]["content"][0], json!({ "type": "input_text", "text": "like this" }));
+        assert_eq!(input[0]["content"][1], json!({ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }));
+        assert_eq!(input[1]["encrypted_content"], "abc");
+        assert_eq!(input[2]["arguments"], "{}", "an unfinished call is repaired");
+        assert_eq!(input[3], json!({ "type": "function_call_output", "call_id": "call_1", "output": "cut off" }));
+        assert_eq!(input[4], json!({ "role": "assistant", "content": "Trying again." }));
+        assert_eq!(input[5]["type"], "function_call");
+        assert_eq!(input[5]["call_id"], "call_2");
+        assert_eq!(input[6]["type"], "function_call_output");
+        assert_eq!(input.len(), 7);
+
+        // A chat server never sees the Responses record.
+        assert!(chat_messages(messages).iter().all(|m| m.get("response_items").is_none()));
+    }
+
+    #[test]
+    fn tools_are_flattened_for_the_responses_api() {
+        let flat = responses_tools(&tools(true, true));
+        let first = &flat[0];
+        assert_eq!(first["type"], "function");
+        assert_eq!(first["name"], "set_shader");
+        assert_eq!(first["strict"], false);
+        assert!(first["parameters"]["properties"]["source"].is_object());
+        assert!(first.get("function").is_none());
+        assert_eq!(flat.as_array().unwrap().len(), 5);
     }
 
     fn edit(old: &str, new: &str) -> Edit {
