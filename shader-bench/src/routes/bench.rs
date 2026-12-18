@@ -72,8 +72,8 @@ async fn defaults() -> ApiJson<Value> {
     json_ok(json!({
         "params": agent::Params::default(),
         "system_prompt": {
-            "interactive": agent::system_prompt_for("interactive"),
-            "benchmark": agent::system_prompt_for("benchmark"),
+            "interactive": agent::system_prompt_for("interactive", false),
+            "benchmark": agent::system_prompt_for("benchmark", false),
         },
     }))
 }
@@ -393,7 +393,7 @@ async fn create_session(State(state): State<AppState>, Json(body): Json<CreateSe
     let system_prompt = body
         .system_prompt
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| agent::system_prompt_for(&body.kind));
+        .unwrap_or_else(|| agent::system_prompt_for(&body.kind, params.edit_tool));
 
     let mut ids = Vec::new();
     for _ in 0..count {

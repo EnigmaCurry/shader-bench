@@ -69,6 +69,9 @@ pub struct Params {
     /// Screenshot size.
     pub width: u32,
     pub height: u32,
+    /// Offer the edit_shader tool, so a change does not need the whole
+    /// source written out again.
+    pub edit_tool: bool,
 }
 
 impl Default for Params {
@@ -81,19 +84,63 @@ impl Default for Params {
             timeout_secs: 1800,
             width: 640,
             height: 360,
+            edit_tool: false,
         }
     }
 }
 
-pub fn system_prompt_for(kind: &str) -> String {
-    if kind == "benchmark" {
-        format!("{DEFAULT_SYSTEM_PROMPT}{BENCHMARK_SUFFIX}")
-    } else {
-        DEFAULT_SYSTEM_PROMPT.to_string()
+const EDIT_TOOL_NOTE: &str = "
+
+There is also edit_shader, which changes parts of the current shader by replacing exact pieces of its text. Prefer it for small changes: it is much quicker than sending the whole source again. Use set_shader for the first version and for large rewrites.";
+
+pub fn system_prompt_for(kind: &str, edit_tool: bool) -> String {
+    let mut prompt = DEFAULT_SYSTEM_PROMPT.to_string();
+    if edit_tool {
+        prompt.push_str(EDIT_TOOL_NOTE);
     }
+    if kind == "benchmark" {
+        prompt.push_str(BENCHMARK_SUFFIX);
+    }
+    prompt
 }
 
-fn tools(benchmark: bool) -> Value {
+/// One replacement asked for by edit_shader.
+#[derive(Debug, Deserialize)]
+struct Edit {
+    old_text: String,
+    new_text: String,
+}
+
+/// Applies replacements in order. Each `old_text` must occur exactly once
+/// in the source as it stands when its turn comes; otherwise nothing is
+/// changed and the Err says which edit failed and why.
+fn apply_edits(source: &str, edits: &[Edit]) -> std::result::Result<String, String> {
+    let mut text = source.to_string();
+    for (i, edit) in edits.iter().enumerate() {
+        let which = if edits.len() == 1 { "The edit".to_string() } else { format!("Edit {} of {}", i + 1, edits.len()) };
+        if edit.old_text.is_empty() {
+            return Err(format!("{which} has an empty old_text. Nothing was changed."));
+        }
+        match text.matches(edit.old_text.as_str()).count() {
+            1 => text = text.replacen(edit.old_text.as_str(), &edit.new_text, 1),
+            0 => {
+                return Err(format!(
+                    "{which} was not applied: its old_text does not occur in the current shader. It must match \
+                     the source exactly, including spaces, indentation and line breaks. Nothing was changed."
+                ));
+            }
+            n => {
+                return Err(format!(
+                    "{which} was not applied: its old_text occurs {n} times in the current shader. Include more of \
+                     the surrounding lines so it matches one place only. Nothing was changed."
+                ));
+            }
+        }
+    }
+    Ok(text)
+}
+
+fn tools(benchmark: bool, edit_tool: bool) -> Value {
     let mut tools = vec![
         json!({
             "type": "function",
@@ -140,6 +187,36 @@ fn tools(benchmark: bool) -> Value {
             }
         }),
     ];
+    if edit_tool {
+        tools.insert(
+            1,
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "edit_shader",
+                    "description": "Change the current shader by replacing exact pieces of its text, then compile it. Each old_text must appear exactly once in the current source. Returns 'compiled', the compiler's error log, or which edit could not be applied (in which case nothing changes).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "edits": {
+                                "type": "array",
+                                "description": "Replacements, applied in order.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "old_text": { "type": "string", "description": "Text to replace, copied exactly from the current shader, with enough surrounding text to be unique." },
+                                        "new_text": { "type": "string", "description": "What to put in its place. Empty deletes old_text." }
+                                    },
+                                    "required": ["old_text", "new_text"]
+                                }
+                            }
+                        },
+                        "required": ["edits"]
+                    }
+                }
+            }),
+        );
+    }
     if benchmark {
         tools.push(json!({
             "type": "function",
@@ -250,7 +327,7 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
         let mut body = json!({
             "model": session.model,
             "messages": build_messages(bench, session).await?,
-            "tools": tools(benchmark),
+            "tools": tools(benchmark, params.edit_tool),
         });
         if let Some(t) = params.temperature {
             body["temperature"] = json!(t);
@@ -420,7 +497,12 @@ async fn run_tool(
 ) -> Result<ToolOutcome> {
     let args: Value = match serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }) {
         Ok(args) => args,
-        Err(e) => return Ok(ToolOutcome::failed(format!("The arguments were not valid JSON: {e}"))),
+        Err(e) => {
+            return Ok(ToolOutcome::failed(format!(
+                "The call's arguments were not valid JSON ({e}). This usually means the call was cut off before it \
+                 was complete. Nothing was changed: make the call again, in full."
+            )));
+        }
     };
 
     match call.name.as_str() {
@@ -442,6 +524,49 @@ async fn run_tool(
                 Rendered::Failed(why) => (false, why.clone(), why),
             };
             let shader_id = store::insert_shader(&bench.db, session.id, "model", source, compiled, &log).await?;
+            Ok(ToolOutcome { ok: compiled, text, shader_id: Some(shader_id), screenshot: None, done: None })
+        }
+
+        "edit_shader" if params.edit_tool => {
+            // A lone edit is sometimes sent without the list around it.
+            let list = match &args["edits"] {
+                Value::Null if args["old_text"].is_string() => json!([args.clone()]),
+                // Some models send the list as a JSON string.
+                Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+                other => other.clone(),
+            };
+            let edits: Vec<Edit> = match serde_json::from_value(list) {
+                Ok(edits) => edits,
+                Err(_) => {
+                    return Ok(ToolOutcome::failed(
+                        "'edits' must be a list of objects, each with 'old_text' and 'new_text' strings.",
+                    ));
+                }
+            };
+            if edits.is_empty() {
+                return Ok(ToolOutcome::failed("'edits' is empty: there is nothing to change."));
+            }
+            let Some(shader) = store::latest_shader(&bench.db, session.id).await? else {
+                return Ok(ToolOutcome::failed("There is no shader yet. Write one with set_shader first."));
+            };
+            let source = match apply_edits(&shader.source, &edits) {
+                Ok(source) => source,
+                Err(why) => return Ok(ToolOutcome::failed(why)),
+            };
+            let rendered = renderer::render(&bench.render, &source, 0.0, params.width, params.height).await?;
+            let (compiled, log, text) = match rendered {
+                Rendered::Frame { .. } => (true, String::new(), "compiled".to_string()),
+                Rendered::ShaderError(log) => {
+                    let text = format!(
+                        "The edits were applied, but the shader no longer compiles. Line numbers refer to the \
+                         edited source, which is now the current shader.\n{}",
+                        log.trim_end()
+                    );
+                    (false, log, text)
+                }
+                Rendered::Failed(why) => (false, why.clone(), why),
+            };
+            let shader_id = store::insert_shader(&bench.db, session.id, "model", &source, compiled, &log).await?;
             Ok(ToolOutcome { ok: compiled, text, shader_id: Some(shader_id), screenshot: None, done: None })
         }
 
@@ -569,7 +694,8 @@ async fn run_tool(
         }
 
         other => Ok(ToolOutcome::failed(format!(
-            "There is no tool named '{other}'. The tools are set_shader, screenshot, filmstrip{}.",
+            "There is no tool named '{other}'. The tools are set_shader, {}screenshot, filmstrip{}.",
+            if params.edit_tool { "edit_shader, " } else { "" },
             if benchmark { " and done" } else { "" }
         ))),
     }
@@ -604,6 +730,26 @@ fn describe_frame(stats: &FrameStats, time: f64, vision: bool) -> String {
         text.push_str(" The image follows in the next message.");
     }
     text
+}
+
+/// Replaces tool-call arguments that are not valid JSON with `{}`.
+///
+/// A model sometimes stops part-way through a call. The record keeps what
+/// it actually wrote, but servers parse the arguments of earlier calls and
+/// reject the whole request if one is malformed, which would end the
+/// session. The tool result that follows already tells the model its call
+/// was cut off.
+fn repair_tool_calls(message: &mut Value) {
+    let Some(calls) = message["tool_calls"].as_array_mut() else {
+        return;
+    };
+    for call in calls {
+        let arguments = &mut call["function"]["arguments"];
+        let valid = arguments.as_str().is_some_and(|a| serde_json::from_str::<Value>(a).is_ok_and(|v| v.is_object()));
+        if !valid {
+            *arguments = json!("{}");
+        }
+    }
 }
 
 /// `count` moments evenly spaced from `start` to `end`, both included.
@@ -641,6 +787,7 @@ async fn build_messages(bench: &Bench, session: &Session) -> Result<Vec<Value>> 
     for row in store::list_messages(&bench.db, session.id).await? {
         let mut body: Value = serde_json::from_str(&row.body)
             .map_err(|e| anyhow!("message {} is not valid JSON: {e}", row.id))?;
+        repair_tool_calls(&mut body);
         if let Some(parts) = body["content"].as_array_mut() {
             for part in parts.iter_mut() {
                 if part["type"] == "screenshot" {
@@ -728,18 +875,62 @@ mod tests {
         assert!(!describe_frame(&stats(0.1, 0.0, 0.2), 0.0, false).contains("next message"));
     }
 
+    fn tool_names(benchmark: bool, edit_tool: bool) -> Vec<String> {
+        tools(benchmark, edit_tool)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     #[test]
     fn only_benchmarks_get_the_done_tool() {
-        let names = |benchmark| -> Vec<String> {
-            tools(benchmark)
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(names(false), ["set_shader", "screenshot", "filmstrip"]);
-        assert_eq!(names(true), ["set_shader", "screenshot", "filmstrip", "done"]);
+        assert_eq!(tool_names(false, false), ["set_shader", "screenshot", "filmstrip"]);
+        assert_eq!(tool_names(true, false), ["set_shader", "screenshot", "filmstrip", "done"]);
+    }
+
+    #[test]
+    fn the_edit_tool_is_offered_and_described_only_when_switched_on() {
+        assert_eq!(tool_names(true, true), ["set_shader", "edit_shader", "screenshot", "filmstrip", "done"]);
+        assert!(system_prompt_for("benchmark", true).contains("edit_shader"));
+        assert!(!system_prompt_for("benchmark", false).contains("edit_shader"));
+        assert!(system_prompt_for("benchmark", true).ends_with(BENCHMARK_SUFFIX));
+    }
+
+    #[test]
+    fn a_cut_off_tool_call_is_sent_back_with_empty_arguments() {
+        let mut message = json!({
+            "role": "assistant",
+            "tool_calls": [
+                { "id": "a", "function": { "name": "set_shader", "arguments": "{\"source\":\"void mainIm" } },
+                { "id": "b", "function": { "name": "screenshot", "arguments": "{\"time\":1.5}" } },
+                { "id": "c", "function": { "name": "done", "arguments": "" } },
+            ],
+        });
+        repair_tool_calls(&mut message);
+        let args: Vec<&str> =
+            message["tool_calls"].as_array().unwrap().iter().map(|c| c["function"]["arguments"].as_str().unwrap()).collect();
+        assert_eq!(args, ["{}", "{\"time\":1.5}", "{}"]);
+    }
+
+    fn edit(old: &str, new: &str) -> Edit {
+        Edit { old_text: old.into(), new_text: new.into() }
+    }
+
+    #[test]
+    fn edits_apply_in_order_and_each_sees_the_one_before() {
+        let out = apply_edits("float a = 1.0;\nfloat b = 2.0;\n", &[edit("a = 1.0", "a = 3.0"), edit("3.0;\nfloat b", "3.0;\nfloat c")]);
+        assert_eq!(out.unwrap(), "float a = 3.0;\nfloat c = 2.0;\n");
+    }
+
+    #[test]
+    fn an_edit_that_matches_nowhere_or_twice_changes_nothing() {
+        let source = "x = 1.0;\nx = 1.0;\ny = 2.0;";
+        let missing = apply_edits(source, &[edit("y = 2.0", "y = 5.0"), edit("z = 9.0", "")]).unwrap_err();
+        assert!(missing.contains("Edit 2 of 2") && missing.contains("does not occur"));
+        assert!(apply_edits(source, &[edit("x = 1.0", "x = 0.0")]).unwrap_err().contains("occurs 2 times"));
+        assert!(apply_edits(source, &[edit("", "x")]).unwrap_err().contains("empty"));
     }
 
     #[test]

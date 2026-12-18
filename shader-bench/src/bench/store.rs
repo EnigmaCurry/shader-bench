@@ -79,6 +79,9 @@ pub struct SessionSummary {
     pub gen_tps: Option<f64>,
     pub shaders: i64,
     pub compile_failures: i64,
+    /// edit_shader calls, and those whose text did not match the shader.
+    pub edits: i64,
+    pub edit_failures: i64,
     pub screenshots: i64,
     pub tool_errors: i64,
     pub last_screenshot_id: Option<i64>,
@@ -329,6 +332,8 @@ const SUMMARY_SQL: &str = "
            FROM request r WHERE r.session_id = s.id AND gen_tps > 0 AND completion_tokens > 0) AS gen_tps,
         (SELECT COUNT(*) FROM shader x WHERE x.session_id = s.id AND x.author = 'model') AS shaders,
         (SELECT COUNT(*) FROM shader x WHERE x.session_id = s.id AND x.author = 'model' AND x.compiled = 0) AS compile_failures,
+        (SELECT COUNT(*) FROM tool_call x WHERE x.session_id = s.id AND x.name = 'edit_shader') AS edits,
+        (SELECT COUNT(*) FROM tool_call x WHERE x.session_id = s.id AND x.name = 'edit_shader' AND x.shader_id IS NULL) AS edit_failures,
         (SELECT COUNT(*) FROM screenshot x WHERE x.session_id = s.id) AS screenshots,
         (SELECT COUNT(*) FROM tool_call t WHERE t.session_id = s.id AND t.ok = 0) AS tool_errors,
         (SELECT MAX(id) FROM screenshot x WHERE x.session_id = s.id) AS last_screenshot_id,

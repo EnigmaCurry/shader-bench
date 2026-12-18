@@ -72,6 +72,11 @@ export function quantOf(session: any): string {
   return model?.meta?.ftype ?? "";
 }
 
+/** Whether the session was offered the edit_shader tool. */
+export function editToolOf(session: any): boolean {
+  return parseJson(session?.params)?.edit_tool === true;
+}
+
 export function contextOf(session: any): number | null {
   const info = parseJson(session?.server_info);
   return info?.props?.default_generation_settings?.n_ctx ?? info?.models?.data?.[0]?.meta?.n_ctx ?? null;

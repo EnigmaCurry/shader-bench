@@ -10,6 +10,7 @@
   let selected = $state<number | null>(null);
   let endpointId = $state<number | null>(null);
   let model = $state<string | null>(null);
+  let editTool = $state(false);
   let error = $state("");
 
   async function load() {
@@ -38,7 +39,7 @@
       return;
     }
     try {
-      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId, model: model ?? undefined });
+      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId, model: model ?? undefined, params: { edit_tool: editTool } });
       await load();
       select(ids[0]);
     } catch (e) {
@@ -63,6 +64,10 @@
     <button class="rounded bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground" onclick={create}>
       New session
     </button>
+    <label class="flex items-center gap-2 text-xs text-muted-foreground" title="Adds edit_shader to new sessions, so the model can change pieces of the shader without writing all of it again.">
+      <input type="checkbox" bind:checked={editTool} />
+      <span>Offer the edit tool</span>
+    </label>
     {#if error}<p class="text-xs text-red-300">{error}</p>{/if}
 
     <ul class="space-y-1 text-sm">

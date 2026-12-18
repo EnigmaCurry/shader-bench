@@ -2,7 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import ShaderCanvas from "./ShaderCanvas.svelte";
   import ImageAttach from "./ImageAttach.svelte";
-  import { api, apiBlob, contextOf, count, duration, parseJson, quantOf, STATUS_LABEL, statusClass } from "./api";
+  import { api, editToolOf, apiBlob, contextOf, count, duration, parseJson, quantOf, STATUS_LABEL, statusClass } from "./api";
 
   let { id, onchange }: { id: number; onchange?: () => void } = $props();
 
@@ -314,6 +314,10 @@
     if (call.name === "set_shader") {
       const lines = String(call.args.source ?? "").split("\n").length;
       return `set_shader · ${lines} lines`;
+    }
+    if (call.name === "edit_shader") {
+      const n = Array.isArray(call.args.edits) ? call.args.edits.length : 1;
+      return `edit_shader · ${n} edit${n === 1 ? "" : "s"}`;
     }
     if (call.name === "screenshot") return `screenshot · iTime ${call.args.time ?? 0} s`;
     if (call.name === "filmstrip") {
@@ -695,6 +699,9 @@
         <div><dt class="text-muted-foreground">Tokens out</dt><dd class="tabular-nums">{count(session.completion_tokens)}</dd></div>
         <div><dt class="text-muted-foreground">Shader versions</dt><dd class="tabular-nums">{session.shaders}</dd></div>
         <div><dt class="text-muted-foreground">Compile failures</dt><dd class="tabular-nums">{session.compile_failures}</dd></div>
+        {#if editToolOf(session)}
+          <div><dt class="text-muted-foreground">Edits (did not apply)</dt><dd class="tabular-nums">{session.edits} ({session.edit_failures})</dd></div>
+        {/if}
         <div><dt class="text-muted-foreground">Screenshots</dt><dd class="tabular-nums">{session.screenshots}</dd></div>
         <div><dt class="text-muted-foreground">Largest prompt</dt><dd class="tabular-nums">{count(Math.max(0, ...detail.requests.map((r: any) => r.prompt_tokens ?? 0)))} tok</dd></div>
       </dl>

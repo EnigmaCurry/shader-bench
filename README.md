@@ -32,6 +32,10 @@ This is ALPHA software in-development.
    log), `screenshot` (renders at a chosen `iTime`), `filmstrip` (several
    moments side by side in one labelled image, to check motion) and `done`. Runs go
    one at a time so they do not share the GPU.
+ * **Edit tool**: a per-run switch offers the model `edit_shader`, which
+   replaces exact pieces of the shader text instead of writing all of it
+   again. Runs with and without it are compared separately, with the
+   number of edits and how many did not apply.
  * **Reference images**: attach up to four images to a workbench message
    (button or paste) or to a benchmark prompt, to show the model what you
    are after. They need a model server with vision on. The browser scales
