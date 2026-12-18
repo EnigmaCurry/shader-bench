@@ -77,7 +77,7 @@ export function effortOf(session: any): string {
   return parseJson(session?.params)?.reasoning_effort ?? "";
 }
 
-export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Whether the session was offered the edit_shader tool. */
 export function editToolOf(session: any): boolean {
