@@ -12,7 +12,32 @@
   let endpoints = $state<any[]>([]);
   let adding = $state(false);
   let error = $state("");
-  let form = $state({ name: "", base_url: "", api_key: "", vision: true });
+  let form = $state({ name: "", base_url: "", api_key: "", model: "", vision: true });
+  // The models the server being added offers, once asked.
+  let offered = $state<string[] | null>(null);
+  let listing = $state(false);
+  let listError = $state("");
+
+  async function listModels() {
+    listError = "";
+    if (!form.base_url.trim()) return void (listError = "Enter the base URL first.");
+    listing = true;
+    try {
+      const info = await api("/probe", { base_url: form.base_url, api_key: form.api_key });
+      if (!info?.models) {
+        offered = null;
+        listError = "No answer: the server is unreachable, the URL is wrong, or it rejected the API key.";
+        return;
+      }
+      offered = (info.models.data ?? []).map((m: any) => String(m.id)).sort((a: string, b: string) => a.localeCompare(b));
+      if (offered!.length === 1) form.model = offered![0];
+      else if (!offered!.length) listError = "The server lists no models; type the model id.";
+    } catch (e) {
+      listError = String((e as Error).message);
+    } finally {
+      listing = false;
+    }
+  }
 
   // What the selected server reported.
   let detected = $state<{ state: "checking" | "ok" | "down"; models: any[]; vision?: boolean } | null>(null);
@@ -60,7 +85,9 @@
     error = "";
     try {
       const created = await api("/endpoints", form);
-      form = { name: "", base_url: "", api_key: "", vision: true };
+      form = { name: "", base_url: "", api_key: "", model: "", vision: true };
+      offered = null;
+      listError = "";
       adding = false;
       await load();
       value = created.id;
@@ -151,6 +178,30 @@
         <span class="text-xs text-muted-foreground">API key (optional)</span>
         <input bind:value={form.api_key} type="password" autocomplete="off" class="w-full rounded border border-input bg-background px-2 py-1" />
       </label>
+      <div class="space-y-1">
+        <label for="new-model" class="text-xs text-muted-foreground">
+          Model. Leave empty for a server that runs one model (llama.cpp); choose one for a gateway or cloud API.
+        </label>
+        <div class="flex gap-2">
+          <input
+            id="new-model"
+            bind:value={form.model}
+            list="offered-models"
+            autocomplete="off"
+            placeholder={offered?.length ? `Pick from ${offered.length} models, or type to filter` : "Model id"}
+            class="min-w-0 flex-1 rounded border border-input bg-background px-2 py-1"
+          />
+          <button type="button" class="shrink-0 rounded bg-muted px-2 py-1 text-xs hover:bg-muted/70 disabled:opacity-50" disabled={listing} onclick={listModels}>
+            {listing ? "Asking…" : "List models"}
+          </button>
+        </div>
+        <datalist id="offered-models">
+          {#each offered ?? [] as id}
+            <option value={id}></option>
+          {/each}
+        </datalist>
+        {#if listError}<p class="text-xs text-red-300">{listError}</p>{/if}
+      </div>
       <label class="flex items-start gap-2 text-xs">
         <input type="checkbox" bind:checked={form.vision} class="mt-0.5" />
         <span>Send screenshots as images. Only used when the server cannot say whether it accepts images; llama.cpp reports it.</span>

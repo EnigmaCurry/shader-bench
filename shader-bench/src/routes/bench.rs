@@ -32,6 +32,7 @@ pub fn router() -> ApiRouter<AppState> {
         .route("/endpoints", get(list_endpoints).post(create_endpoint))
         .route("/endpoints/{id}", post(update_endpoint).delete(delete_endpoint))
         .route("/endpoints/{id}/probe", get(probe_endpoint))
+        .route("/probe", post(probe_unsaved))
         .route("/prompts", get(list_prompts).post(save_prompt))
         .route("/sessions", get(list_sessions).post(create_session))
         .route("/sessions/{id}", get(get_session).post(review_session).delete(delete_session))
@@ -196,6 +197,22 @@ async fn probe_endpoint(State(state): State<AppState>, Path(id): Path<i64>) -> A
     };
     let info = llm::server_info(&state.bench.http, &endpoint.base_url, endpoint.api_key.as_deref()).await;
     Ok(json_ok(info))
+}
+
+#[derive(Deserialize)]
+struct ProbeBody {
+    base_url: String,
+    api_key: Option<String>,
+}
+
+/// Asks a server that has not been saved yet what it offers, so its models
+/// can be listed while it is being added.
+async fn probe_unsaved(State(state): State<AppState>, Json(body): Json<ProbeBody>) -> ApiResult {
+    let base_url = body.base_url.trim();
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return bad_request("base_url must start with http:// or https://");
+    }
+    Ok(json_ok(llm::server_info(&state.bench.http, base_url, body.api_key.as_deref().map(str::trim)).await))
 }
 
 // --- prompts -----------------------------------------------------------

@@ -100,6 +100,7 @@ pub async fn chat_stream(
     }
 
     result.wall_ms = started.elapsed().as_millis() as i64;
+    result.gen_tps = result.gen_tps.or(measured_tps(result.completion_tokens, result.first_token_ms, result.wall_ms));
     Ok(result)
 }
 
@@ -200,6 +201,15 @@ pub async fn server_info(http: &reqwest::Client, base_url: &str, api_key: Option
     serde_json::json!({ "models": models, "props": props })
 }
 
+/// Generation speed worked out from the clock, for servers that do not
+/// report their own (llama.cpp does; cloud APIs do not): tokens generated
+/// over the time from the first token to the end of the response.
+fn measured_tps(completion_tokens: Option<i64>, first_token_ms: Option<i64>, wall_ms: i64) -> Option<f64> {
+    let tokens = completion_tokens.filter(|t| *t > 1)?;
+    let generating_ms = wall_ms - first_token_ms?;
+    (generating_ms > 0).then(|| tokens as f64 * 1000.0 / generating_ms as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +246,14 @@ mod tests {
         assert_eq!(r.tool_calls.len(), 2);
         assert_eq!(r.tool_calls[1].id, "b");
         assert_eq!(r.tool_calls[1].arguments, r#"{"time":2}"#);
+    }
+
+    #[test]
+    fn speed_is_measured_from_the_clock_when_the_server_reports_none() {
+        assert_eq!(measured_tps(Some(500), Some(1000), 11_000), Some(50.0));
+        assert_eq!(measured_tps(None, Some(1000), 11_000), None);
+        assert_eq!(measured_tps(Some(500), None, 11_000), None);
+        assert_eq!(measured_tps(Some(500), Some(11_000), 11_000), None);
     }
 
     #[test]
