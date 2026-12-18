@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import EndpointPicker from "$lib/bench/EndpointPicker.svelte";
   import SessionView from "$lib/bench/SessionView.svelte";
-  import { api, quantOf, STATUS_LABEL } from "$lib/bench/api";
+  import { api, EFFORTS, quantOf, STATUS_LABEL } from "$lib/bench/api";
 
   // The workbench: develop a shader with a model, turn by turn, watching it
   // live. A prompt that works here can be saved for benchmark runs.
@@ -11,6 +11,7 @@
   let endpointId = $state<number | null>(null);
   let model = $state<string | null>(null);
   let editTool = $state(false);
+  let effort = $state("");
   let error = $state("");
 
   async function load() {
@@ -39,7 +40,7 @@
       return;
     }
     try {
-      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId, model: model ?? undefined, params: { edit_tool: editTool } });
+      const { ids } = await api("/sessions", { kind: "interactive", endpoint_id: endpointId, model: model ?? undefined, params: { edit_tool: editTool, reasoning_effort: effort || null } });
       await load();
       select(ids[0]);
     } catch (e) {
@@ -67,6 +68,13 @@
     <label class="flex items-center gap-2 text-xs text-muted-foreground" title="Adds edit_shader to new sessions, so the model can change pieces of the shader without writing all of it again.">
       <input type="checkbox" bind:checked={editTool} />
       <span>Offer the edit tool</span>
+    </label>
+    <label class="flex items-center gap-2 text-xs text-muted-foreground" title="Sent to the server as reasoning_effort for new sessions.">
+      <span>Reasoning effort</span>
+      <select bind:value={effort} class="min-w-0 flex-1 rounded border border-input bg-background px-1 py-0.5">
+        <option value="">Server default</option>
+        {#each EFFORTS as e}<option value={e}>{e}</option>{/each}
+      </select>
     </label>
     {#if error}<p class="text-xs text-red-300">{error}</p>{/if}
 

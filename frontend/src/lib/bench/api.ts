@@ -72,6 +72,13 @@ export function quantOf(session: any): string {
   return model?.meta?.ftype ?? "";
 }
 
+/** The reasoning effort the session asked for, or "" for the server's default. */
+export function effortOf(session: any): string {
+  return parseJson(session?.params)?.reasoning_effort ?? "";
+}
+
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
 /** Whether the session was offered the edit_shader tool. */
 export function editToolOf(session: any): boolean {
   return parseJson(session?.params)?.edit_tool === true;

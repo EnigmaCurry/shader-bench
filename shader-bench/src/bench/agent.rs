@@ -72,6 +72,9 @@ pub struct Params {
     /// Offer the edit_shader tool, so a change does not need the whole
     /// source written out again.
     pub edit_tool: bool,
+    /// Sent as `reasoning_effort` when set; None leaves the server's
+    /// default. Some cloud models refuse tools unless this is "none".
+    pub reasoning_effort: Option<String>,
 }
 
 impl Default for Params {
@@ -85,6 +88,7 @@ impl Default for Params {
             width: 640,
             height: 360,
             edit_tool: false,
+            reasoning_effort: None,
         }
     }
 }
@@ -329,6 +333,9 @@ async fn work(bench: &Bench, session: &Session) -> Result<Ending> {
             "messages": build_messages(bench, session).await?,
             "tools": tools(benchmark, params.edit_tool),
         });
+        if let Some(effort) = params.reasoning_effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            body["reasoning_effort"] = json!(effort);
+        }
         if let Some(t) = params.temperature {
             body["temperature"] = json!(t);
         }

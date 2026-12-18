@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import EndpointPicker from "$lib/bench/EndpointPicker.svelte";
   import ImageAttach from "$lib/bench/ImageAttach.svelte";
-  import { api, editToolOf, parseJson, count, duration, quantOf, STATUS_LABEL, statusClass } from "$lib/bench/api";
+  import { api, effortOf, EFFORTS, editToolOf, parseJson, count, duration, quantOf, STATUS_LABEL, statusClass } from "$lib/bench/api";
 
   let runs = $state<any[]>([]);
   let prompts = $state<any[]>([]);
@@ -20,6 +20,7 @@
   let maxSteps = $state(40);
   let timeoutMin = $state(30);
   let editTool = $state(false);
+  let effort = $state("");
   let starting = $state(false);
 
   let timer: ReturnType<typeof setInterval>;
@@ -70,7 +71,7 @@
         model: model ?? undefined,
         prompt_id: prompt.id,
         count: runCount,
-        params: { ...defaults.params, max_steps: maxSteps, timeout_secs: timeoutMin * 60, edit_tool: editTool },
+        params: { ...defaults.params, max_steps: maxSteps, timeout_secs: timeoutMin * 60, edit_tool: editTool, reasoning_effort: effort || null },
       });
       notice = `Queued ${ids.length} run${ids.length === 1 ? "" : "s"}. They run one at a time.`;
       await loadRuns();
@@ -105,8 +106,9 @@
       if (r.status === "running" || r.status === "queued") continue;
       const quant = quantOf(r);
       const editTool = editToolOf(r);
-      const key = `${r.prompt_id}|${r.base_url}|${r.model}|${quant}|${r.vision}|${editTool}`;
-      if (!map.has(key)) map.set(key, { key, prompt: r.prompt_name, promptId: r.prompt_id, model: r.model, vision: r.vision, quant, editTool, runs: [] });
+      const effort = effortOf(r);
+      const key = `${r.prompt_id}|${r.base_url}|${r.model}|${quant}|${r.vision}|${editTool}|${effort}`;
+      if (!map.has(key)) map.set(key, { key, prompt: r.prompt_name, promptId: r.prompt_id, model: r.model, vision: r.vision, quant, editTool, effort, runs: [] });
       map.get(key).runs.push(r);
     }
     return [...map.values()].map((g) => {
@@ -180,6 +182,13 @@
         <span class="block text-xs text-muted-foreground">Time limit (minutes)</span>
         <input type="number" min="1" max="600" bind:value={timeoutMin} class="w-24 rounded border border-input bg-background px-2 py-1" />
       </label>
+      <label class="space-y-1" title="Sent to the server as reasoning_effort. Leave on the server's default unless the API asks for a value.">
+        <span class="block text-xs text-muted-foreground">Reasoning effort</span>
+        <select bind:value={effort} class="rounded border border-input bg-background px-2 py-1">
+          <option value="">Server default</option>
+          {#each EFFORTS as e}<option value={e}>{e}</option>{/each}
+        </select>
+      </label>
       <label class="flex items-center gap-2 pb-1.5 text-xs" title="Adds edit_shader, which replaces pieces of the shader's text, so a small change does not need the whole source written again.">
         <input type="checkbox" bind:checked={editTool} />
         <span>Offer the edit tool</span>
@@ -222,7 +231,7 @@
             {#each groups as g (g.key)}
               <tr class="border-t border-border">
                 <td class="px-3 py-2 text-left">{g.prompt} <span class="text-muted-foreground">v{g.promptId}</span></td>
-                <td class="px-3 py-2 text-left">{g.model}{g.vision ? "" : " (text only)"}</td>
+                <td class="px-3 py-2 text-left">{g.model}{g.vision ? "" : " (text only)"}{g.effort ? ` · effort ${g.effort}` : ""}</td>
                 <td class="px-3 py-2 text-left">{g.quant || "not reported"}</td>
                 <td class="px-3 py-2 text-left" title="Average edits per run, and how many did not apply">
                   {g.editTool ? `on · ${g.edits.toFixed(1)} edits, ${g.editFailures.toFixed(1)} failed` : "off"}
@@ -289,7 +298,7 @@
                 </td>
                 <td class="px-3 py-2 text-left">
                   {r.model}
-                  <div class="text-xs text-muted-foreground">{quantOf(r) || r.endpoint_name}{r.vision ? "" : " · text only"}{editToolOf(r) ? " · edit tool" : ""}</div>
+                  <div class="text-xs text-muted-foreground">{quantOf(r) || r.endpoint_name}{r.vision ? "" : " · text only"}{editToolOf(r) ? " · edit tool" : ""}{effortOf(r) ? ` · effort ${effortOf(r)}` : ""}</div>
                 </td>
                 <td class="px-3 py-2 text-left">
                   <span class="rounded px-2 py-0.5 text-xs font-medium whitespace-nowrap {statusClass(r.status)}" title={r.error ?? ""}>
